@@ -1,0 +1,36 @@
+#!/bin/bash
+# Kubernetes tools machine bootstrap.
+# Installs kubectl + Helm ONLY. No Kubernetes cluster, no kubeadm, no workloads.
+set -euo pipefail
+exec > >(tee -a /var/log/k8s-tools-bootstrap.log) 2>&1
+
+ARCH="${arch}"
+KUBECTL_MINOR="${kubectl_minor_version}"
+HELM_VERSION="${helm_version}"
+
+dnf -y install tar gzip
+
+WORKDIR="$(mktemp -d)"
+cd "$WORKDIR"
+
+# ---------- kubectl (latest patch of the chosen minor, checksum verified) ----------
+KUBECTL_VERSION="$(curl -fsSL "https://dl.k8s.io/release/stable-$${KUBECTL_MINOR}.txt")"
+curl -fsSLO "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/$${ARCH}/kubectl"
+curl -fsSLO "https://dl.k8s.io/release/$${KUBECTL_VERSION}/bin/linux/$${ARCH}/kubectl.sha256"
+echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check
+install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# ---------- Helm (pinned version, checksum verified) ----------
+HELM_TGZ="helm-$${HELM_VERSION}-linux-$${ARCH}.tar.gz"
+curl -fsSLO "https://get.helm.sh/$${HELM_TGZ}"
+curl -fsSLO "https://get.helm.sh/$${HELM_TGZ}.sha256sum"
+sha256sum --check "$${HELM_TGZ}.sha256sum"
+tar -xzf "$${HELM_TGZ}"
+install -o root -g root -m 0755 "linux-$${ARCH}/helm" /usr/local/bin/helm
+
+cd /
+rm -rf "$WORKDIR"
+
+/usr/local/bin/kubectl version --client
+/usr/local/bin/helm version
+echo "k8s tools bootstrap finished"
