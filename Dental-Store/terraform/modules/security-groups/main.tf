@@ -120,6 +120,14 @@ resource "aws_security_group" "sonarqube" {
   }
 
   ingress {
+    description     = "SSH from Jenkins agent for remote Trivy scans"
+    from_port       = 22
+    to_port         = 22
+    protocol        = "tcp"
+    security_groups = [aws_security_group.jenkins_agent.id]
+  }
+
+  ingress {
     description     = "SonarQube UI from Jenkins agent"
     from_port       = 9000
     to_port         = 9000
@@ -263,6 +271,15 @@ resource "aws_vpc_security_group_ingress_rule" "jenkins_agent_ssh_from_master" {
   ip_protocol                  = "tcp"
 }
 
+resource "aws_vpc_security_group_ingress_rule" "jenkins_agent_ssh_from_bastion" {
+  security_group_id            = aws_security_group.jenkins_agent.id
+  description                  = "SSH administration from bastion"
+  referenced_security_group_id = aws_security_group.bastion.id
+  from_port                    = 22
+  to_port                      = 22
+  ip_protocol                  = "tcp"
+}
+
 resource "aws_vpc_security_group_ingress_rule" "jenkins_agent_jnlp_from_master" {
   security_group_id            = aws_security_group.jenkins_agent.id
   description                  = "Jenkins agent communication from master"
@@ -289,3 +306,14 @@ resource "aws_vpc_security_group_ingress_rule" "eks_api_from_workers" {
   to_port                      = 443
   ip_protocol                  = "tcp"
 }
+
+resource "aws_vpc_security_group_ingress_rule" "eks_api_from_jenkins_agent" {
+  security_group_id            = aws_security_group.eks_cluster.id
+  description                  = "Kubernetes API from Jenkins agent"
+  referenced_security_group_id = aws_security_group.jenkins_agent.id
+  from_port                    = 443
+  to_port                      = 443
+  ip_protocol                  = "tcp"
+}
+
+

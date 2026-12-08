@@ -197,6 +197,16 @@ resource "aws_iam_role_policy" "bastion_ssm_ssh_bootstrap" {
         ]
 
         Resource = "*"
+      },
+      {
+        Sid    = "DescribeEC2SecurityGroups"
+        Effect = "Allow"
+
+        Action = [
+          "ec2:DescribeSecurityGroups"
+        ]
+
+        Resource = "*"
       }
     ]
   })

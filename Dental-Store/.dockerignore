@@ -8,3 +8,4 @@ dist
 **/dist
 npm-debug.log*
 .DS_Store
+install-project-dependencies.yml
