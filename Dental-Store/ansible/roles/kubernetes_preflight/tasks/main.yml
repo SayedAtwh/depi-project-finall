@@ -1,0 +1,210 @@
+---
+- name: Require Terraform-derived EFS identifiers
+  ansible.builtin.assert:
+    that:
+      - efs_file_system_id is match('^fs-[0-9a-f]+$')
+      - efs_csi_role_arn is match('^arn:aws:iam::[0-9]{12}:role/.+$')
+      - efs_vpc_id is match('^vpc-[0-9a-f]+$')
+    fail_msg: >-
+      Export EFS_FILE_SYSTEM_ID and EFS_CSI_ROLE_ARN from the existing
+      Terraform outputs and VPC_ID from Terraform before running Kubernetes
+      add-on automation.
+
+- name: Verify bastion is using its AWS IAM role
+  ansible.builtin.command:
+    argv:
+      - aws
+      - sts
+      - get-caller-identity
+      - --output
+      - json
+  register: aws_caller_identity
+  changed_when: false
+
+- name: Parse AWS caller identity
+  ansible.builtin.set_fact:
+    aws_caller: "{{ aws_caller_identity.stdout | from_json }}"
+
+- name: Reject long-lived IAM user credentials on the bastion
+  ansible.builtin.assert:
+    that:
+      - aws_caller.Arn is search(':assumed-role/')
+    fail_msg: >-
+      AWS CLI is not authenticated as an assumed IAM role. Configure the
+      bastion instance profile; do not add access keys to Ansible.
+
+- name: Read live EKS cluster status and Kubernetes version
+  ansible.builtin.command:
+    argv:
+      - aws
+      - eks
+      - describe-cluster
+      - --region
+      - "{{ aws_region }}"
+      - --name
+      - "{{ eks_cluster_name }}"
+      - --query
+      - cluster.[status,version]
+      - --output
+      - json
+  register: eks_cluster_description
+  changed_when: false
+
+- name: Parse EKS cluster status and version
+  ansible.builtin.set_fact:
+    eks_cluster_facts: "{{ eks_cluster_description.stdout | from_json }}"
+
+- name: Require an active cluster at the configured Kubernetes version
+  ansible.builtin.assert:
+    that:
+      - eks_cluster_facts[0] == "ACTIVE"
+      - eks_cluster_facts[1] | string == eks_kubernetes_version | string
+    fail_msg: >-
+      Expected EKS {{ eks_cluster_name }} to be ACTIVE at Kubernetes
+      {{ eks_kubernetes_version }}, got {{ eks_cluster_facts }}.
+
+- name: Read attached policies for the existing EFS CSI role
+  ansible.builtin.command:
+    argv:
+      - aws
+      - iam
+      - list-attached-role-policies
+      - --role-name
+      - "{{ efs_csi_role_arn.split('/')[-1] }}"
+      - --output
+      - json
+  register: efs_role_policies
+  changed_when: false
+  failed_when: efs_role_policies.rc != 0
+
+- name: Parse EFS CSI role policies
+  ansible.builtin.set_fact:
+    efs_attached_policy_arns: >-
+      {{ (efs_role_policies.stdout | from_json).AttachedPolicies
+         | map(attribute='PolicyArn') | list }}
+
+- name: Require EFS CSI access-point provisioning permissions
+  ansible.builtin.assert:
+    that:
+      - efs_required_iam_policy_arn in efs_attached_policy_arns
+    fail_msg: >-
+      The existing EFS CSI role must have
+      {{ efs_required_iam_policy_arn }} attached by Terraform or an authorized
+      IAM administrator. Ansible will not modify IAM.
+
+- name: Read EFS mount target lifecycle states
+  ansible.builtin.command:
+    argv:
+      - aws
+      - efs
+      - describe-mount-targets
+      - --region
+      - "{{ aws_region }}"
+      - --file-system-id
+      - "{{ efs_file_system_id }}"
+      - --query
+      - "length(MountTargets[?LifeCycleState=='available'])"
+      - --output
+      - text
+  register: efs_mount_target_count
+  changed_when: false
+
+- name: Require an available EFS mount target
+  ansible.builtin.assert:
+    that:
+      - efs_mount_target_count.stdout | int > 0
+    fail_msg: "EFS {{ efs_file_system_id }} has no available mount targets."
+
+- name: Read existing EFS security group
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-security-groups
+      - --region
+      - "{{ aws_region }}"
+      - --filters
+      - "Name=vpc-id,Values={{ efs_vpc_id }}"
+      - "Name=tag:Name,Values={{ project_name }}-{{ environment_name }}-efs-sg"
+      - --query
+      - "SecurityGroups[0].IpPermissions[?FromPort==`2049` && ToPort==`2049`].UserIdGroupPairs[].GroupId"
+      - --output
+      - json
+  register: efs_nfs_source_groups
+  changed_when: false
+
+- name: Read EKS worker security group
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-security-groups
+      - --region
+      - "{{ aws_region }}"
+      - --filters
+      - "Name=vpc-id,Values={{ efs_vpc_id }}"
+      - "Name=tag:Name,Values={{ project_name }}-{{ environment_name }}-eks-worker-sg"
+      - --query
+      - "SecurityGroups[0].GroupId"
+      - --output
+      - text
+  register: eks_worker_security_group
+  changed_when: false
+
+- name: Require EFS NFS ingress from EKS workers
+  ansible.builtin.assert:
+    that:
+      - eks_worker_security_group.stdout in (efs_nfs_source_groups.stdout | from_json)
+    fail_msg: >-
+      EFS security group must allow TCP/2049 from the EKS worker security
+      group. Update the Terraform-owned security group; Ansible will not
+      change network infrastructure.
+
+- name: Create kubeconfig directory
+  ansible.builtin.file:
+    path: "{{ kubeconfig_path | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Configure kubeconfig using the bastion instance role
+  ansible.builtin.command:
+    argv:
+      - aws
+      - eks
+      - update-kubeconfig
+      - --region
+      - "{{ aws_region }}"
+      - --name
+      - "{{ eks_cluster_name }}"
+      - --kubeconfig
+      - "{{ kubeconfig_path }}"
+  register: kubeconfig_update
+  changed_when: "'Added new context' in kubeconfig_update.stdout or 'Updated context' in kubeconfig_update.stdout"
+
+- name: Verify private EKS API connectivity and node readiness query
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - --kubeconfig
+      - "{{ kubeconfig_path }}"
+      - get
+      - nodes
+      - -o
+      - name
+  register: eks_nodes
+  changed_when: false
+  failed_when: eks_nodes.rc != 0 or eks_nodes.stdout_lines | length < 1
+
+- name: Verify Kubernetes authorization for add-on deployment
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - --kubeconfig
+      - "{{ kubeconfig_path }}"
+      - auth
+      - can-i
+      - create
+      - clusterroles
+  register: kubernetes_clusterrole_authorization
+  changed_when: false
+  failed_when: kubernetes_clusterrole_authorization.rc != 0 or kubernetes_clusterrole_authorization.stdout != "yes"

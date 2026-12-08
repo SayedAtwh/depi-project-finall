@@ -1,0 +1,32 @@
+jenkins:
+  nodes:
+    - permanent:
+        name: {{ jenkins_agent_node_name }}
+        nodeDescription: Dental Store private SSH build agent
+        numExecutors: {{ jenkins_agent_num_executors }}
+        remoteFS: {{ jenkins_agent_remote_fs }}
+        labelString: {{ jenkins_agent_labels | to_json }}
+        mode: NORMAL
+        retentionStrategy: "always"
+        launcher:
+          ssh:
+            host: {{ hostvars['jenkins-agent'].ansible_host }}
+            port: {{ jenkins_agent_ssh_port }}
+            credentialsId: {{ jenkins_agent_credential_id }}
+            launchTimeoutSeconds: 60
+            maxNumRetries: 10
+            retryWaitTime: 15
+            sshHostKeyVerificationStrategy:
+              knownHostsFileKeyVerificationStrategy: {}
+
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - basicSSHUserPrivateKey:
+              scope: SYSTEM
+              id: {{ jenkins_agent_credential_id }}
+              username: {{ jenkins_agent_user }}
+              privateKeySource:
+                directEntry:
+                  privateKey: "${readFile:/var/lib/jenkins/.ssh/id_ed25519}"

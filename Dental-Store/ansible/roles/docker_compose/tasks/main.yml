@@ -1,0 +1,79 @@
+---
+- name: Detect Docker Compose version
+  ansible.builtin.command: docker compose version --short
+  register: docker_compose_version_result
+  changed_when: false
+  failed_when: false
+
+- name: Determine whether Docker Compose installation is required
+  ansible.builtin.set_fact:
+    docker_compose_install_needed: >-
+      {{ docker_compose_version_result.rc != 0 or
+         docker_compose_version | regex_replace('^v', '') not in docker_compose_version_result.stdout }}
+
+- name: Select Docker Compose release architecture
+  ansible.builtin.set_fact:
+    docker_compose_architecture: "{{ {'x86_64': 'x86_64', 'aarch64': 'aarch64'}.get(ansible_architecture, '') }}"
+  when: docker_compose_install_needed
+
+- name: Validate Docker Compose architecture
+  ansible.builtin.assert:
+    that:
+      - docker_compose_architecture | length > 0
+    fail_msg: "Unsupported host architecture: {{ ansible_architecture }}"
+  when: docker_compose_install_needed
+
+- name: Read Docker Compose release metadata
+  ansible.builtin.uri:
+    url: "https://api.github.com/repos/docker/compose/releases/tags/{{ docker_compose_version }}"
+    return_content: true
+    status_code: 200
+  register: docker_compose_release
+  changed_when: false
+  when: docker_compose_install_needed
+
+- name: Select Docker Compose release binary
+  ansible.builtin.set_fact:
+    docker_compose_asset_name: "docker-compose-linux-{{ docker_compose_architecture }}"
+    docker_compose_asset: >-
+      {{ docker_compose_release.json.assets
+         | selectattr('name', 'equalto', 'docker-compose-linux-' ~ docker_compose_architecture)
+         | list | first }}
+  when: docker_compose_install_needed
+
+- name: Verify Docker Compose release checksum is published
+  ansible.builtin.assert:
+    that:
+      - docker_compose_asset.digest is defined
+      - docker_compose_asset.digest is match('^sha256:[0-9a-f]{64}$')
+    fail_msg: >-
+      GitHub did not publish a SHA-256 asset digest for
+      {{ docker_compose_asset_name }} at {{ docker_compose_version }}.
+  when: docker_compose_install_needed
+
+- name: Create Docker CLI plugin directory
+  ansible.builtin.file:
+    path: "{{ docker_compose_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: docker_compose_install_needed
+
+- name: Install verified Docker Compose CLI plugin
+  ansible.builtin.get_url:
+    url: "https://github.com/docker/compose/releases/download/{{ docker_compose_version }}/{{ docker_compose_asset_name }}"
+    dest: "{{ docker_compose_install_dir }}/docker-compose"
+    checksum: "sha256:{{ docker_compose_asset.digest.split(':')[1] }}"
+    owner: root
+    group: root
+    mode: "0755"
+  when: docker_compose_install_needed
+
+- name: Verify Docker Compose plugin installation
+  ansible.builtin.command: docker compose version --short
+  register: docker_compose_verified
+  changed_when: false
+  failed_when: >-
+    docker_compose_verified.rc != 0 or
+    docker_compose_version | regex_replace('^v', '') not in docker_compose_verified.stdout

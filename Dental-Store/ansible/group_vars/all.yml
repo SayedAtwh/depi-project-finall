@@ -1,0 +1,100 @@
+---
+aws_region: eu-west-1
+eks_cluster_name: dental-store-dev
+eks_kubernetes_version: "1.37"
+kubeconfig_path: "{{ lookup('env', 'KUBECONFIG') | default(ansible_env.HOME ~ '/.kube/config', true) }}"
+
+aws_cli_download_url: https://awscli.amazonaws.com/awscli-exe-linux
+aws_cli_download_dir: /var/tmp/ansible-aws-cli
+
+kubectl_binary_dir: /usr/local/bin
+
+helm_version: v3.19.0
+helm_download_dir: /var/tmp/ansible-helm
+
+efs_file_system_id: "{{ lookup('env', 'EFS_FILE_SYSTEM_ID') }}"
+efs_csi_role_arn: "{{ lookup('env', 'EFS_CSI_ROLE_ARN') }}"
+efs_vpc_id: "{{ lookup('env', 'VPC_ID') }}"
+project_name: dental-store
+environment_name: dev
+efs_csi_controller_service_account: efs-csi-controller-sa
+efs_storage_class_name: sc-dental-store
+efs_required_iam_policy_arn: arn:aws:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy
+
+efs_helm_repository_name: aws-efs-csi-driver
+efs_helm_repository_url: https://kubernetes-sigs.github.io/aws-efs-csi-driver
+efs_helm_chart_name: aws-efs-csi-driver/aws-efs-csi-driver
+efs_helm_chart_version: 5.0.0
+
+ingress_namespace: nginx-ingress
+ingress_class_name: nginx
+ingress_helm_repository_name: nginx-stable
+ingress_helm_repository_url: https://helm.nginx.com/stable
+ingress_helm_chart_name: nginx-stable/nginx-ingress
+ingress_helm_chart_version: 2.9.1
+ingress_host_name: dental-store.example.internal
+ingress_replica_count: 2
+frontend_service_name: service-frontend-dental-store
+backend_service_name: service-backend-dental-store
+
+monitoring_namespace: monitoring
+prometheus_helm_repository_name: prometheus-community
+prometheus_helm_repository_url: https://prometheus-community.github.io/helm-charts
+prometheus_helm_chart_name: prometheus-community/kube-prometheus-stack
+prometheus_helm_chart_version: 94.5.0
+monitoring_storage_class_name: "{{ efs_storage_class_name }}"
+grafana_persistence_size: 5Gi
+prometheus_persistence_size: 20Gi
+alertmanager_persistence_size: 2Gi
+
+argocd_namespace: argocd
+argocd_helm_repository_name: argo
+argocd_helm_repository_url: https://argoproj.github.io/argo-helm
+argocd_helm_chart_name: argo/argo-cd
+argocd_helm_chart_version: 10.20.6
+argocd_git_repository_url: https://github.com/SayedAtwh/depi-project-finall.git
+argocd_git_revision: main
+argocd_git_applications_path: Dental-Store/ArgoCD/argocd-application
+
+managed_ssh_private_key_path: >-
+  {{ lookup('env', 'ANSIBLE_SSH_PRIVATE_KEY_FILE')
+     | default(lookup('env', 'HOME') ~ '/.ssh/dental-store-ansible', true) }}
+managed_ssh_known_hosts_file: "{{ ansible_env.HOME }}/.ssh/known_hosts"
+managed_instance_ids:
+  jenkins_master: "{{ lookup('env', 'JENKINS_MASTER_INSTANCE_ID') }}"
+  jenkins_agent: "{{ lookup('env', 'JENKINS_AGENT_INSTANCE_ID') }}"
+  sonarqube: "{{ lookup('env', 'SONARQUBE_INSTANCE_ID') }}"
+
+java_package: java-21-amazon-corretto-headless
+
+jenkins_repository_url: https://pkg.jenkins.io/redhat-stable
+jenkins_repository_key: https://pkg.jenkins.io/redhat-stable/jenkins.io-2023.key
+jenkins_listen_address: "{{ ansible_host }}"
+jenkins_http_port: 8080
+jenkins_agent_user: jenkins
+jenkins_agent_ssh_port: 22
+jenkins_agent_node_name: dental-store-agent
+jenkins_agent_remote_fs: /home/jenkins
+jenkins_agent_labels: linux docker
+jenkins_agent_num_executors: 2
+jenkins_agent_credential_id: dental-store-agent-ssh
+
+docker_packages:
+  - docker
+docker_service_name: docker
+docker_group: docker
+docker_compose_version: v2.40.3
+docker_compose_install_dir: /usr/local/lib/docker/cli-plugins
+
+trivy_repository_url: https://aquasecurity.github.io/trivy-repo/rpm/releases/$releasever/$basearch/
+trivy_repository_key: https://aquasecurity.github.io/trivy-repo/rpm/public.key
+
+sonarqube_install_dir: /opt/dental-store-sonarqube
+sonarqube_data_dir: /var/lib/dental-store-sonarqube
+sonarqube_db_name: sonarqube
+sonarqube_db_user: sonar
+sonarqube_db_port: 5432
+sonarqube_http_port: 9000
+sonarqube_bind_address: "{{ ansible_host }}"
+sonarqube_image: sonarqube:lts-community
+sonarqube_postgres_image: postgres:16-alpine

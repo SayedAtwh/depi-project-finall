@@ -1,0 +1,56 @@
+defaultRules:
+  create: true
+
+grafana:
+  enabled: true
+  adminUser: admin
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: false
+  persistence:
+    enabled: true
+    type: pvc
+    storageClassName: {{ monitoring_storage_class_name }}
+    accessModes:
+      - ReadWriteMany
+    size: {{ grafana_persistence_size }}
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: ALL
+
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: {{ monitoring_storage_class_name }}
+          accessModes:
+            - ReadWriteMany
+          resources:
+            requests:
+              storage: {{ alertmanager_persistence_size }}
+
+prometheus:
+  enabled: true
+  service:
+    type: ClusterIP
+  prometheusSpec:
+    retention: 15d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: {{ monitoring_storage_class_name }}
+          accessModes:
+            - ReadWriteMany
+          resources:
+            requests:
+              storage: {{ prometheus_persistence_size }}
+
+prometheus-node-exporter:
+  enabled: true
+
+kube-state-metrics:
+  enabled: true

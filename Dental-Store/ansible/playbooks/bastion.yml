@@ -1,0 +1,11 @@
+---
+- name: Prepare bastion as the Ansible and Kubernetes control node
+  hosts: bastion
+  connection: local
+  become: true
+  gather_facts: true
+  roles:
+    - common
+    - aws_cli
+    - kubectl
+    - helm

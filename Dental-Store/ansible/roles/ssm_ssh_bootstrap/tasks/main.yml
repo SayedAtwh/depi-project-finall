@@ -1,0 +1,159 @@
+---
+- name: Validate SSM instance IDs and SSH usernames
+  ansible.builtin.assert:
+    that:
+      - managed_instance_ids[item.key] | length > 0
+      - hostvars[item.key | replace('_', '-')].ansible_user is match('^[a-z_][a-z0-9_-]*[$]?$')
+    fail_msg: >-
+      Provide the Terraform instance ID and the actual SSH username for
+      {{ item.key }}. Set per-host ansible_user overrides when users differ.
+  loop: "{{ managed_instance_ids | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Create restricted local SSH directory
+  ansible.builtin.file:
+    path: "{{ managed_ssh_private_key_path | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Generate the Ansible-managed SSH key pair on the bastion
+  community.crypto.openssh_keypair:
+    path: "{{ managed_ssh_private_key_path }}"
+    type: ed25519
+    comment: dental-store-ansible-managed-hosts
+    mode: "0600"
+    regenerate: never
+
+- name: Read generated SSH public key
+  ansible.builtin.slurp:
+    src: "{{ managed_ssh_private_key_path }}.pub"
+  register: managed_ssh_public_key
+
+- name: Verify managed EC2 instances are online in Systems Manager
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - describe-instance-information
+      - --region
+      - "{{ aws_region }}"
+      - --filters
+      - "Key=InstanceIds,Values={{ item.value }}"
+      - --query
+      - "InstanceInformationList[0].PingStatus"
+      - --output
+      - text
+  register: ssm_instance_status
+  changed_when: false
+  failed_when: ssm_instance_status.rc != 0 or ssm_instance_status.stdout != "Online"
+  loop: "{{ managed_instance_ids | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Install SSH key and return the instance host key over SSM
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - send-command
+      - --region
+      - "{{ aws_region }}"
+      - --document-name
+      - AWS-RunShellScript
+      - --instance-ids
+      - "{{ item.value }}"
+      - --comment
+      - Dental-Store-Ansible-SSH-bootstrap
+      - --parameters
+      - "{{ {'commands': [ssm_ssh_bootstrap_script]} | to_json }}"
+      - --query
+      - Command.CommandId
+      - --output
+      - text
+  vars:
+    ssm_ssh_bootstrap_user: "{{ hostvars[item.key | replace('_', '-')].ansible_user }}"
+    ssm_ssh_bootstrap_public_key_b64: "{{ managed_ssh_public_key.content }}"
+    ssm_ssh_bootstrap_script: |
+      set -eu
+      user='{{ ssm_ssh_bootstrap_user }}'
+      home="$(getent passwd "$user" | cut -d: -f6)"
+      test -n "$home"
+      install -d -m 0700 -o "$user" -g "$(id -gn "$user")" "$home/.ssh"
+      printf '%s' '{{ ssm_ssh_bootstrap_public_key_b64 }}' | base64 -d > /tmp/dental-store-ansible.pub
+      touch "$home/.ssh/authorized_keys"
+      grep -qxF "$(cat /tmp/dental-store-ansible.pub)" "$home/.ssh/authorized_keys" ||
+        cat /tmp/dental-store-ansible.pub >> "$home/.ssh/authorized_keys"
+      chown "$user:$(id -gn "$user")" "$home/.ssh/authorized_keys"
+      chmod 0600 "$home/.ssh/authorized_keys"
+      rm -f /tmp/dental-store-ansible.pub
+      systemctl enable --now sshd
+      printf '__SSH_HOST_KEY__'
+      cat /etc/ssh/ssh_host_ed25519_key.pub
+  register: ssm_ssh_bootstrap_commands
+  changed_when: true
+  loop: "{{ managed_instance_ids | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Wait for SSH bootstrap Run Command completion
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - wait
+      - command-executed
+      - --region
+      - "{{ aws_region }}"
+      - --command-id
+      - "{{ item.stdout }}"
+      - --instance-id
+      - "{{ item.item.value }}"
+  register: ssm_ssh_bootstrap_wait
+  changed_when: false
+  loop: "{{ ssm_ssh_bootstrap_commands.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+
+- name: Read bootstrapped host-key output
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ssm
+      - get-command-invocation
+      - --region
+      - "{{ aws_region }}"
+      - --command-id
+      - "{{ item.stdout }}"
+      - --instance-id
+      - "{{ item.item.value }}"
+      - --query
+      - StandardOutputContent
+      - --output
+      - text
+  register: ssm_ssh_host_key_output
+  changed_when: false
+  loop: "{{ ssm_ssh_bootstrap_commands.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+
+- name: Validate host keys returned through SSM
+  ansible.builtin.assert:
+    that:
+      - item.stdout is search('__SSH_HOST_KEY__ssh-ed25519 [A-Za-z0-9+/=]+')
+    fail_msg: "SSM did not return an Ed25519 SSH host key for {{ item.item.key }}."
+  loop: "{{ ssm_ssh_host_key_output.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"
+
+- name: Add SSM-authenticated host keys to the bastion known_hosts file
+  ansible.builtin.known_hosts:
+    path: "{{ managed_ssh_known_hosts_file }}"
+    name: "{{ hostvars[item.item.key | replace('_', '-')].ansible_host }}"
+    key: >-
+      {{ hostvars[item.item.key | replace('_', '-')].ansible_host }}
+      {{ (item.stdout | regex_search('__SSH_HOST_KEY__(ssh-ed25519 [A-Za-z0-9+/=]+)', '\1'))[0] }}
+    state: present
+  loop: "{{ ssm_ssh_host_key_output.results }}"
+  loop_control:
+    label: "{{ item.item.key }}"

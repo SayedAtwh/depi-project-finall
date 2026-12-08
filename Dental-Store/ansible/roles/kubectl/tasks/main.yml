@@ -1,0 +1,50 @@
+---
+- name: Select kubectl architecture
+  ansible.builtin.set_fact:
+    kubectl_architecture: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, '') }}"
+
+- name: Validate kubectl architecture
+  ansible.builtin.assert:
+    that:
+      - kubectl_architecture | length > 0
+    fail_msg: "Unsupported bastion architecture: {{ ansible_architecture }}"
+
+- name: Read latest stable kubectl patch for the configured EKS minor version
+  ansible.builtin.uri:
+    url: "https://dl.k8s.io/release/stable-{{ eks_kubernetes_version }}.txt"
+    return_content: true
+    status_code: 200
+  register: kubectl_release_response
+  changed_when: false
+
+- name: Read kubectl binary checksum
+  ansible.builtin.uri:
+    url: "https://dl.k8s.io/release/{{ kubectl_release_response.content | trim }}/bin/linux/{{ kubectl_architecture }}/kubectl.sha256"
+    return_content: true
+    status_code: 200
+  register: kubectl_checksum_response
+  changed_when: false
+
+- name: Download kubectl for the configured EKS minor version
+  ansible.builtin.get_url:
+    url: "https://dl.k8s.io/release/{{ kubectl_release_response.content | trim }}/bin/linux/{{ kubectl_architecture }}/kubectl"
+    dest: "{{ kubectl_binary_dir }}/kubectl"
+    checksum: "sha256:{{ kubectl_checksum_response.content | trim }}"
+    mode: "0755"
+
+- name: Verify kubectl client version
+  ansible.builtin.command: kubectl version --client -o=json
+  register: kubectl_version_result
+  changed_when: false
+
+- name: Parse kubectl client version
+  ansible.builtin.set_fact:
+    kubectl_client_version: "{{ kubectl_version_result.stdout | from_json }}"
+
+- name: Confirm kubectl matches the configured EKS minor version
+  ansible.builtin.assert:
+    that:
+      - kubectl_client_version.clientVersion.gitVersion is match('^v' ~ eks_kubernetes_version | regex_escape ~ '\\.')
+    fail_msg: >-
+      kubectl {{ kubectl_client_version.clientVersion.gitVersion }} does not match
+      configured EKS version {{ eks_kubernetes_version }}.

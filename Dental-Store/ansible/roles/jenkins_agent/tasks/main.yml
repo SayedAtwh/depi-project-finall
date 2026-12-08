@@ -1,0 +1,42 @@
+---
+- name: Install Git for pipeline checkouts
+  ansible.builtin.dnf:
+    name: git
+    state: present
+
+- name: Create Jenkins agent operating-system user
+  ansible.builtin.user:
+    name: "{{ jenkins_agent_user }}"
+    home: "/home/{{ jenkins_agent_user }}"
+    shell: /bin/bash
+    create_home: true
+    groups:
+      - "{{ docker_group }}"
+    append: true
+
+- name: Read Jenkins controller public key
+  ansible.builtin.slurp:
+    src: /var/lib/jenkins/.ssh/id_ed25519.pub
+  register: jenkins_controller_public_key
+  delegate_to: jenkins-master
+  become: true
+
+- name: Install authorized public key for Jenkins controller
+  ansible.posix.authorized_key:
+    user: "{{ jenkins_agent_user }}"
+    key: "{{ jenkins_controller_public_key.content | b64decode }}"
+    state: present
+    exclusive: false
+
+- name: Enable SSH daemon for controller-launched agents
+  ansible.builtin.systemd:
+    name: sshd
+    enabled: true
+    state: started
+
+- name: Verify Jenkins agent can access Docker
+  ansible.builtin.command: "docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'"
+  become_user: "{{ jenkins_agent_user }}"
+  register: jenkins_agent_docker
+  changed_when: false
+  failed_when: jenkins_agent_docker.rc != 0

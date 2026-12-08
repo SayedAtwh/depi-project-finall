@@ -1,0 +1,87 @@
+---
+- name: Require SonarQube database password from Ansible Vault
+  ansible.builtin.assert:
+    that:
+      - sonarqube_db_password is defined
+      - sonarqube_db_password | length >= 20
+    fail_msg: >-
+      Define vault_sonarqube_db_password in an encrypted
+      group_vars/sonarqube/vault.yml file (minimum 20 characters).
+  no_log: true
+
+- name: Configure kernel mapping limit for Elasticsearch
+  ansible.posix.sysctl:
+    name: vm.max_map_count
+    value: "524288"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-sonarqube.conf
+    reload: true
+
+- name: Configure file descriptor limit
+  ansible.posix.sysctl:
+    name: fs.file-max
+    value: "131072"
+    state: present
+    sysctl_file: /etc/sysctl.d/99-sonarqube.conf
+    reload: true
+
+- name: Ensure SonarQube directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0750"
+  loop:
+    - "{{ sonarqube_data_dir }}/data"
+    - "{{ sonarqube_data_dir }}/logs"
+    - "{{ sonarqube_data_dir }}/extensions"
+
+- name: Ensure SonarQube deployment directory exists
+  ansible.builtin.file:
+    path: "{{ sonarqube_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Deploy SonarQube Compose definition
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ sonarqube_install_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: sonarqube_compose_file
+
+- name: Start SonarQube and PostgreSQL services
+  community.docker.docker_compose_v2:
+    project_src: "{{ sonarqube_install_dir }}"
+    state: present
+    pull: missing
+  register: sonarqube_compose_result
+  no_log: true
+
+- name: Verify SonarQube container is running
+  ansible.builtin.command: docker compose ps --status running --services
+  args:
+    chdir: "{{ sonarqube_install_dir }}"
+  register: sonarqube_running_services
+  changed_when: false
+  failed_when: >-
+    sonarqube_running_services.rc != 0 or
+    'sonarqube' not in sonarqube_running_services.stdout_lines or
+    'postgres' not in sonarqube_running_services.stdout_lines
+
+- name: Wait for SonarQube to report healthy
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ sonarqube_http_port }}/api/system/status"
+    method: GET
+    status_code: 200
+    return_content: true
+  register: sonarqube_health
+  until: sonarqube_health.json.status | default('') == 'UP'
+  retries: 60
+  delay: 10
+  changed_when: false

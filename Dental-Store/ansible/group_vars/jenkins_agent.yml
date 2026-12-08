@@ -1,0 +1,6 @@
+---
+ansible_ssh_common_args: >-
+  -o ProxyCommand="ssh -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
+  -o UserKnownHostsFile={{ managed_ssh_known_hosts_file | quote }}
+  -i {{ hostvars['jenkins-master'].ansible_ssh_private_key_file | quote }}
+  -W %h:%p {{ hostvars['jenkins-master'].ansible_user }}@{{ hostvars['jenkins-master'].ansible_host }}"

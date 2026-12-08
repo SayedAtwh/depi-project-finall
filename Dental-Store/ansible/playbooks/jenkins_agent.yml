@@ -1,0 +1,12 @@
+---
+- name: Configure Jenkins SSH build agent
+  hosts: jenkins_agent
+  become: true
+  gather_facts: true
+  roles:
+    - common
+    - java
+    - docker
+    - docker_compose
+    - trivy
+    - jenkins_agent

@@ -1,0 +1,7 @@
+---
+- name: Install Ansible SSH access using AWS Systems Manager Run Command
+  hosts: bastion
+  connection: local
+  gather_facts: true
+  roles:
+    - ssm_ssh_bootstrap
