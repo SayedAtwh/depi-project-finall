@@ -8,5 +8,4 @@
     - java
     - docker
     - docker_compose
-    - trivy
     - jenkins_agent

@@ -86,7 +86,7 @@ docker_group: docker
 docker_compose_version: v2.40.3
 docker_compose_install_dir: /usr/local/lib/docker/cli-plugins
 
-trivy_repository_url: https://aquasecurity.github.io/trivy-repo/rpm/releases/$releasever/$basearch/
+trivy_repository_url: https://aquasecurity.github.io/trivy-repo/rpm/releases/$basearch/
 trivy_repository_key: https://aquasecurity.github.io/trivy-repo/rpm/public.key
 
 sonarqube_install_dir: /opt/dental-store-sonarqube
