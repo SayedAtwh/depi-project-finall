@@ -22,10 +22,11 @@ module "security_groups" {
 module "iam" {
   source = "./modules/iam"
 
-  project_name = var.project_name
-  environment  = var.environment
-  aws_region   = var.aws_region
-  account_id   = data.aws_caller_identity.current.account_id
+  project_name       = var.project_name
+  environment        = var.environment
+  aws_region         = var.aws_region
+  account_id         = data.aws_caller_identity.current.account_id
+  efs_file_system_id = module.efs.efs_id
 }
 
 module "ec2" {

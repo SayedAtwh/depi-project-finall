@@ -13,3 +13,7 @@ variable "aws_region" {
 variable "account_id" {
   type = string
 }
+
+variable "efs_file_system_id" {
+  type = string
+}

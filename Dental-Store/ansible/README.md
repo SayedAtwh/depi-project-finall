@@ -289,19 +289,17 @@ export VPC_ID='<TERRAFORM_VPC_ID>'
 
 The playbook verifies the bastion IAM role, live EKS cluster state/version,
 EFS mount targets, EFS CSI IAM policy, NFS/2049 security-group path, and
-Kubernetes authorization before installing anything. The current Terraform
-code attaches `AmazonElasticFileSystemClientFullAccess` to the EFS CSI role;
-the CSI driver needs `AmazonEFSCSIDriverPolicy` for dynamic access-point
-provisioning. The preflight will stop if it is missing. Attach the required
-policy through Terraform or an authorized IAM administrator—Ansible will not
-change IAM.
+Kubernetes authorization before installing anything. Terraform attaches
+`AmazonEFSCSIDriverPolicy` to the EFS CSI role for dynamic access-point
+provisioning. The Bastion role has read-only preflight permissions to inspect
+that policy and the existing EFS mount targets; access is scoped to the EFS
+CSI role and the configured file system. Ansible does not change IAM.
 
-The Bastion instance role also needs read-only permission to call
-`iam:ListAttachedRolePolicies`, `elasticfilesystem:DescribeMountTargets`, and
-`ec2:DescribeSecurityGroups` for those preflight checks. The cluster version
-in `group_vars/all.yml` is checked against the live cluster; the playbook
-stops on mismatch. The current Terraform dev variables leave the cluster
-version unset, so verify the actual version before running the add-on play.
+The Bastion role already has read-only `ec2:DescribeSecurityGroups` access for
+the network preflight. The cluster version in `group_vars/all.yml` is checked
+against the live cluster; the playbook stops on mismatch. The current
+Terraform dev variables leave the cluster version unset, so verify the actual
+version before running the add-on play.
 
 Chart versions are pinned in `group_vars/all.yml` and were checked against the
 official repositories for Kubernetes compatibility:

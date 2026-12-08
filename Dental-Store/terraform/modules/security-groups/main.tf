@@ -176,6 +176,14 @@ resource "aws_security_group" "eks_cluster" {
     security_groups = [aws_security_group.bastion.id]
   }
 
+  ingress {
+    description     = "Kubernetes API from Jenkins agent"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = [aws_security_group.jenkins_agent.id]
+  }
+
   egress {
     from_port   = 0
     to_port     = 0

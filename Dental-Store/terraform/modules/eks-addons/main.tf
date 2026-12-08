@@ -173,5 +173,5 @@ resource "aws_iam_role" "efs_csi" {
 
 resource "aws_iam_role_policy_attachment" "efs_csi" {
   role       = aws_iam_role.efs_csi.name
-  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonElasticFileSystemClientFullAccess"
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy"
 }

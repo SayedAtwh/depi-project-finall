@@ -211,3 +211,26 @@ resource "aws_iam_role_policy" "bastion_ssm_ssh_bootstrap" {
     ]
   })
 }
+
+resource "aws_iam_role_policy" "bastion_eks_addon_preflight" {
+  name = "${var.project_name}-${var.environment}-bastion-eks-addon-preflight"
+  role = aws_iam_role.bastion.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "InspectEfsCsiRolePolicies"
+        Effect   = "Allow"
+        Action   = ["iam:ListAttachedRolePolicies"]
+        Resource = "arn:${data.aws_partition.current.partition}:iam::${var.account_id}:role/${var.project_name}-${var.environment}-efs-csi-controller"
+      },
+      {
+        Sid      = "DescribeProjectEfsMountTargets"
+        Effect   = "Allow"
+        Action   = ["elasticfilesystem:DescribeMountTargets"]
+        Resource = "arn:${data.aws_partition.current.partition}:elasticfilesystem:${var.aws_region}:${var.account_id}:file-system/${var.efs_file_system_id}"
+      }
+    ]
+  })
+}
