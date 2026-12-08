@@ -88,13 +88,3 @@ docker_compose_install_dir: /usr/local/lib/docker/cli-plugins
 
 trivy_repository_url: https://aquasecurity.github.io/trivy-repo/rpm/releases/$basearch/
 trivy_repository_key: https://aquasecurity.github.io/trivy-repo/rpm/public.key
-
-sonarqube_install_dir: /opt/dental-store-sonarqube
-sonarqube_data_dir: /var/lib/dental-store-sonarqube
-sonarqube_db_name: sonarqube
-sonarqube_db_user: sonar
-sonarqube_db_port: 5432
-sonarqube_http_port: 9000
-sonarqube_bind_address: "{{ ansible_host }}"
-sonarqube_image: sonarqube:lts-community
-sonarqube_postgres_image: postgres:16-alpine

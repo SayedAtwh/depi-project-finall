@@ -1,0 +1,22 @@
+[Unit]
+Description=SonarQube Community Build
+After=network.target {{ sonarqube_postgresql_service }}.service
+Requires={{ sonarqube_postgresql_service }}.service
+
+[Service]
+Type=simple
+User={{ sonarqube_service_user }}
+Group={{ sonarqube_service_group }}
+WorkingDirectory={{ sonarqube_home }}
+ExecStart=/usr/bin/java -Xms32m -Xmx32m -Djava.net.preferIPv4Stack=true -jar {{ sonarqube_home }}/lib/sonar-application-{{ sonarqube_effective_version }}.jar
+StandardOutput=journal
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=5
+LimitNOFILE=131072
+LimitNPROC=8192
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

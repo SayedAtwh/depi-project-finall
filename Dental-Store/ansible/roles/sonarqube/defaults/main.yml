@@ -1,0 +1,39 @@
+---
+sonarqube_service_user: sonarqube
+sonarqube_service_group: sonarqube
+sonarqube_version: ""
+sonarqube_distribution_base_url: https://binaries.sonarsource.com/Distribution/sonarqube
+sonarqube_download_directory: /var/tmp/sonarqube-download
+sonarqube_install_parent: /opt
+sonarqube_home: /opt/sonarqube
+sonarqube_data_directory: /var/lib/dental-store-sonarqube/data
+sonarqube_logs_directory: /var/lib/dental-store-sonarqube/logs
+sonarqube_extensions_directory: /var/lib/dental-store-sonarqube/extensions
+sonarqube_temp_directory: /var/tmp/dental-store-sonarqube
+sonarqube_http_port: 9000
+sonarqube_bind_address: "{{ ansible_host }}"
+
+sonarqube_db_name: sonarqube
+sonarqube_db_user: sonar
+sonarqube_db_port: 5432
+sonarqube_jdbc_url: "jdbc:postgresql://127.0.0.1:{{ sonarqube_db_port }}/{{ sonarqube_db_name }}"
+
+sonarqube_postgresql_major_version: "16"
+sonarqube_postgresql_server_package: postgresql16-server
+sonarqube_postgresql_client_package: postgresql16
+sonarqube_postgresql_python_package: python3-psycopg2
+sonarqube_postgresql_service: postgresql
+sonarqube_postgresql_setup_command: postgresql-setup
+sonarqube_postgresql_data_directory: /var/lib/pgsql/data
+sonarqube_postgresql_config_file: "{{ sonarqube_postgresql_data_directory }}/postgresql.conf"
+sonarqube_postgresql_hba_file: "{{ sonarqube_postgresql_data_directory }}/pg_hba.conf"
+sonarqube_postgresql_socket_directory: /var/run/postgresql
+sonarqube_postgresql_backup_directory: /var/backups/dental-store-sonarqube
+sonarqube_postgresql_backup_file: "{{ sonarqube_postgresql_backup_directory }}/postgres-pre-native.dump"
+sonarqube_migration_marker: /var/backups/dental-store-sonarqube/postgres-migration-complete
+sonarqube_rollback_required_marker: /var/backups/dental-store-sonarqube/native-cutover-rollback-required
+
+sonarqube_legacy_compose_file: /opt/dental-store-sonarqube/docker-compose.yml
+sonarqube_legacy_postgres_container: dental-store-sonarqube-postgres
+sonarqube_legacy_app_container: dental-store-sonarqube
+sonarqube_trivy_test_image: alpine:3.22

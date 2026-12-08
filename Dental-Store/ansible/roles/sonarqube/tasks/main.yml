@@ -5,11 +5,77 @@
       - sonarqube_db_password is defined
       - sonarqube_db_password | length >= 20
     fail_msg: >-
-      Define vault_sonarqube_db_password in an encrypted
-      group_vars/sonarqube/vault.yml file (minimum 20 characters).
+      Define vault_sonarqube_db_password in encrypted
+      group_vars/sonarqube/vault.yml (minimum 20 characters).
   no_log: true
 
-- name: Configure kernel mapping limit for Elasticsearch
+- name: Inspect existing native PostgreSQL configuration before changing it
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ sonarqube_postgresql_data_directory }}/PG_VERSION"
+    - "{{ sonarqube_postgresql_config_file }}"
+    - "{{ sonarqube_postgresql_hba_file }}"
+    - "{{ sonarqube_migration_marker }}"
+    - "{{ sonarqube_rollback_required_marker }}"
+    - "{{ sonarqube_legacy_compose_file }}"
+  register: sonarqube_existing_postgresql_files
+
+- name: Record native database, migration marker, and legacy deployment state
+  ansible.builtin.set_fact:
+    sonarqube_native_pg_data_exists: "{{ sonarqube_existing_postgresql_files.results[0].stat.exists }}"
+    sonarqube_postgresql_config_exists: "{{ sonarqube_existing_postgresql_files.results[1].stat.exists }}"
+    sonarqube_postgresql_hba_exists: "{{ sonarqube_existing_postgresql_files.results[2].stat.exists }}"
+    sonarqube_migration_complete: "{{ sonarqube_existing_postgresql_files.results[3].stat.exists }}"
+    sonarqube_rollback_required: "{{ sonarqube_existing_postgresql_files.results[4].stat.exists }}"
+    sonarqube_legacy_compose_exists: "{{ sonarqube_existing_postgresql_files.results[5].stat.exists }}"
+
+- name: Read the completed migration marker to pin the existing SonarQube version
+  ansible.builtin.slurp:
+    src: "{{ sonarqube_migration_marker }}"
+  register: sonarqube_migration_marker_contents
+  when: sonarqube_migration_complete
+
+- name: Resolve the SonarQube version recorded during database migration
+  ansible.builtin.set_fact:
+    sonarqube_migration_marker_version: >-
+      {{ (sonarqube_migration_marker_contents.content | default('') | b64decode)
+         | regex_findall('(?m)^sonarqube_version=(.+)$')
+         | first
+         | default('')
+      }}
+
+- name: Validate PostgreSQL identifiers used by migration commands
+  ansible.builtin.assert:
+    that:
+      - sonarqube_db_name is match('^[a-zA-Z_][a-zA-Z0-9_]*$')
+      - sonarqube_db_user is match('^[a-zA-Z_][a-zA-Z0-9_]*$')
+    fail_msg: "SonarQube PostgreSQL database and user names must be safe SQL identifiers."
+
+- name: Inspect the SonarQube installation path before creating its stable symlink
+  ansible.builtin.stat:
+    path: "{{ sonarqube_home }}"
+    follow: false
+  register: sonarqube_home_path
+
+- name: Refuse to replace an existing SonarQube directory
+  ansible.builtin.assert:
+    that:
+      - not sonarqube_home_path.stat.exists or sonarqube_home_path.stat.islnk | default(false)
+    fail_msg: >-
+      {{ sonarqube_home }} already exists as a non-symlink path. Preserve and
+      review it before choosing a different installation path.
+
+- name: Require manual review after a previous rollback to Docker
+  ansible.builtin.assert:
+    that:
+      - not sonarqube_rollback_required
+    fail_msg: >-
+      A prior native cutover failed and the legacy SonarQube container was
+      restarted. Reconcile any changes made since the database snapshot before
+      retrying; automation will not overwrite either database.
+
+- name: Configure kernel mapping limit required by SonarQube Elasticsearch
   ansible.posix.sysctl:
     name: vm.max_map_count
     value: "524288"
@@ -17,7 +83,7 @@
     sysctl_file: /etc/sysctl.d/99-sonarqube.conf
     reload: true
 
-- name: Configure file descriptor limit
+- name: Configure system file descriptor limit for SonarQube
   ansible.posix.sysctl:
     name: fs.file-max
     value: "131072"
@@ -25,63 +91,682 @@
     sysctl_file: /etc/sysctl.d/99-sonarqube.conf
     reload: true
 
-- name: Ensure SonarQube directories exist
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: "1000"
-    group: "1000"
-    mode: "0750"
-  loop:
-    - "{{ sonarqube_data_dir }}/data"
-    - "{{ sonarqube_data_dir }}/logs"
-    - "{{ sonarqube_data_dir }}/extensions"
-
-- name: Ensure SonarQube deployment directory exists
-  ansible.builtin.file:
-    path: "{{ sonarqube_install_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0750"
-
-- name: Deploy SonarQube Compose definition
-  ansible.builtin.template:
-    src: docker-compose.yml.j2
-    dest: "{{ sonarqube_install_dir }}/docker-compose.yml"
-    owner: root
-    group: root
-    mode: "0600"
+- name: Read existing PostgreSQL server configuration without displaying it
+  ansible.builtin.slurp:
+    src: "{{ sonarqube_postgresql_config_file }}"
+  register: sonarqube_existing_postgresql_config
   no_log: true
-  register: sonarqube_compose_file
+  when:
+    - sonarqube_postgresql_config_exists
 
-- name: Start SonarQube and PostgreSQL services
-  community.docker.docker_compose_v2:
-    project_src: "{{ sonarqube_install_dir }}"
-    state: present
-    pull: missing
-  register: sonarqube_compose_result
+- name: Read existing PostgreSQL authentication rules without displaying them
+  ansible.builtin.slurp:
+    src: "{{ sonarqube_postgresql_hba_file }}"
+  register: sonarqube_existing_postgresql_hba
   no_log: true
+  when: sonarqube_postgresql_hba_exists
 
-- name: Verify SonarQube container is running
-  ansible.builtin.command: docker compose ps --status running --services
-  args:
-    chdir: "{{ sonarqube_install_dir }}"
-  register: sonarqube_running_services
+- name: Inspect the existing PostgreSQL container without changing it
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - "{{ sonarqube_legacy_postgres_container }}"
+  register: sonarqube_legacy_postgres_inspect
   changed_when: false
-  failed_when: >-
-    sonarqube_running_services.rc != 0 or
-    'sonarqube' not in sonarqube_running_services.stdout_lines or
-    'postgres' not in sonarqube_running_services.stdout_lines
+  failed_when: false
+  no_log: true
+  when: not sonarqube_migration_complete
 
-- name: Wait for SonarQube to report healthy
+- name: Detect whether a legacy PostgreSQL container exists
+  ansible.builtin.set_fact:
+    sonarqube_legacy_postgres_exists: >-
+      {{ not sonarqube_migration_complete and
+         sonarqube_legacy_postgres_inspect.rc | default(1) == 0 }}
+
+- name: Refuse to treat an unknown legacy deployment as a fresh database
+  ansible.builtin.assert:
+    that:
+      - not sonarqube_legacy_compose_exists or sonarqube_legacy_postgres_exists or sonarqube_migration_complete
+    fail_msg: >-
+      The legacy Docker Compose file exists, but its PostgreSQL container
+      cannot be inspected. Do not initialize a fresh database. Restore Docker
+      access or perform the database migration manually.
+
+- name: Inspect the legacy PostgreSQL container runtime state
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - "{{ '{{' }}.State.Running{{ '}}' }}"
+      - "{{ sonarqube_legacy_postgres_container }}"
+  register: sonarqube_legacy_postgres_state
+  changed_when: false
+  when: sonarqube_legacy_postgres_exists
+
+- name: Require the legacy PostgreSQL database to be available for backup
+  ansible.builtin.assert:
+    that:
+      - sonarqube_legacy_postgres_state.stdout | trim == "true"
+    fail_msg: >-
+      The legacy PostgreSQL container is not running. It and its Docker volume
+      have not been changed; start it or perform a verified manual dump first.
+  when: sonarqube_legacy_postgres_exists
+
+- name: Read the legacy PostgreSQL server version
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ sonarqube_legacy_postgres_container }}"
+      - psql
+      - -U
+      - "{{ sonarqube_db_user }}"
+      - -d
+      - "{{ sonarqube_db_name }}"
+      - -Atc
+      - SHOW server_version_num
+  register: sonarqube_legacy_postgres_version
+  changed_when: false
+  no_log: true
+  when: sonarqube_legacy_postgres_exists
+
+- name: Require the native PostgreSQL major version to match the old database
+  ansible.builtin.assert:
+    that:
+      - sonarqube_legacy_postgres_version.stdout[0:2] | int == sonarqube_postgresql_major_version | int
+    fail_msg: >-
+      The Docker database is not PostgreSQL {{ sonarqube_postgresql_major_version }}.
+      An automatic cross-major database migration is not attempted.
+  when: sonarqube_legacy_postgres_exists
+
+- name: Refuse to overwrite an existing native PostgreSQL data directory during migration
+  ansible.builtin.assert:
+    that:
+      - not (sonarqube_legacy_postgres_exists and sonarqube_native_pg_data_exists)
+    fail_msg: >-
+      Both a legacy Docker PostgreSQL container and a native PostgreSQL data
+      directory exist. Review and reconcile them manually; neither database
+      has been modified.
+  when: not sonarqube_migration_complete
+
+- name: Inspect whether the legacy SonarQube container is running
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - "{{ '{{' }}.State.Running{{ '}}' }}"
+      - "{{ sonarqube_legacy_app_container }}"
+  register: sonarqube_legacy_app_state
+  changed_when: false
+  failed_when: false
+  when: sonarqube_legacy_postgres_exists
+
+- name: Record the legacy SonarQube container state for safe rollback
+  ansible.builtin.set_fact:
+    sonarqube_legacy_app_exists: "{{ sonarqube_legacy_app_state.rc | default(1) == 0 }}"
+    sonarqube_legacy_app_was_running: >-
+      {{ sonarqube_legacy_app_state.rc | default(1) == 0 and
+         sonarqube_legacy_app_state.stdout | default('') | trim == 'true' }}
+  when: sonarqube_legacy_postgres_exists
+
+- name: Read the currently running SonarQube server version
   ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ sonarqube_http_port }}/api/system/status"
+    url: "http://{{ ansible_host }}:{{ sonarqube_http_port }}/api/server/version"
     method: GET
     status_code: 200
     return_content: true
-  register: sonarqube_health
-  until: sonarqube_health.json.status | default('') == 'UP'
-  retries: 60
-  delay: 10
+  register: sonarqube_detected_version
   changed_when: false
+  failed_when: false
+
+- name: Resolve the SonarQube version without silently upgrading an existing database
+  ansible.builtin.set_fact:
+    sonarqube_effective_version: >-
+      {{ (sonarqube_version | default('') | trim)
+         if (sonarqube_version | default('') | trim | length > 0)
+         else ((sonarqube_detected_version.content | default('') | trim)
+               if (sonarqube_detected_version.content | default('') | trim | length > 0)
+               else sonarqube_migration_marker_version) }}
+
+- name: Validate the selected SonarQube version
+  ansible.builtin.assert:
+    that:
+      - sonarqube_effective_version is match('^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$')
+      - >-
+        (sonarqube_version | default('') | trim | length == 0) or
+        (sonarqube_detected_version.content | default('') | trim | length == 0) or
+        (sonarqube_version | trim == sonarqube_detected_version.content | trim)
+      - >-
+        not sonarqube_migration_complete or
+        (sonarqube_migration_marker_version | length > 0 and
+         sonarqube_effective_version == sonarqube_migration_marker_version)
+    fail_msg: >-
+      Set sonarqube_version to the exact version already in use, or make the
+      current server's /api/server/version endpoint reachable. A version
+      mismatch could upgrade the database and is intentionally rejected.
+
+- name: Install the supported Java runtime
+  ansible.builtin.dnf:
+    name: "{{ java_package }}"
+    state: present
+
+- name: Install native PostgreSQL and its Ansible driver
+  ansible.builtin.dnf:
+    name:
+      - "{{ sonarqube_postgresql_server_package }}"
+      - "{{ sonarqube_postgresql_client_package }}"
+      - "{{ sonarqube_postgresql_python_package }}"
+    state: present
+    update_cache: true
+
+- name: Read an existing native PostgreSQL major version
+  ansible.builtin.slurp:
+    src: "{{ sonarqube_postgresql_data_directory }}/PG_VERSION"
+  register: sonarqube_native_postgresql_version_file
+  when: sonarqube_native_pg_data_exists
+
+- name: Require an existing native database to match the configured major version
+  ansible.builtin.assert:
+    that:
+      - (sonarqube_native_postgresql_version_file.content | b64decode | trim) == sonarqube_postgresql_major_version | string
+    fail_msg: >-
+      The existing PostgreSQL data directory has a different major version.
+      It has not been reinitialized or changed.
+  when: sonarqube_native_pg_data_exists
+
+- name: Initialize native PostgreSQL only when no data directory exists
+  ansible.builtin.command:
+    argv:
+      - "{{ sonarqube_postgresql_setup_command }}"
+      - --initdb
+  args:
+    creates: "{{ sonarqube_postgresql_data_directory }}/PG_VERSION"
+  when: not sonarqube_native_pg_data_exists
+
+- name: Configure PostgreSQL to listen only on loopback
+  ansible.builtin.lineinfile:
+    path: "{{ sonarqube_postgresql_config_file }}"
+    regexp: '^\s*#?\s*listen_addresses\s*='
+    line: "listen_addresses = '127.0.0.1'"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  notify: Restart PostgreSQL
+
+- name: Require SCRAM password authentication
+  ansible.builtin.lineinfile:
+    path: "{{ sonarqube_postgresql_config_file }}"
+    regexp: '^\s*#?\s*password_encryption\s*='
+    line: "password_encryption = 'scram-sha-256'"
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  notify: Restart PostgreSQL
+
+- name: Permit the SonarQube database user over local TCP with SCRAM
+  ansible.builtin.lineinfile:
+    path: "{{ sonarqube_postgresql_hba_file }}"
+    regexp: '^host\s+{{ sonarqube_db_name }}\s+{{ sonarqube_db_user }}\s+127\.0\.0\.1/32\s+'
+    line: "host {{ sonarqube_db_name }} {{ sonarqube_db_user }} 127.0.0.1/32 scram-sha-256"
+    insertbefore: BOF
+    owner: postgres
+    group: postgres
+    mode: "0600"
+  notify: Restart PostgreSQL
+
+- name: Ensure PostgreSQL is enabled and running
+  ansible.builtin.systemd:
+    name: "{{ sonarqube_postgresql_service }}"
+    enabled: true
+    state: started
+
+- name: Apply PostgreSQL configuration changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify the native PostgreSQL service responds
+  community.postgresql.postgresql_ping:
+    login_user: postgres
+    login_unix_socket: "{{ sonarqube_postgresql_socket_directory }}"
+  become_user: postgres
+  changed_when: false
+
+- name: Ensure the existing SonarQube database account keeps its Vault password
+  community.postgresql.postgresql_user:
+    name: "{{ sonarqube_db_user }}"
+    password: "{{ sonarqube_db_password }}"
+    encrypted: true
+    role_attr_flags: LOGIN
+    state: present
+    login_user: postgres
+    login_unix_socket: "{{ sonarqube_postgresql_socket_directory }}"
+  become_user: postgres
+  no_log: true
+
+- name: Check whether the native SonarQube database already exists
+  ansible.builtin.command:
+    argv:
+      - psql
+      - --dbname=postgres
+      - --tuples-only
+      - --no-align
+      - --command
+      - "SELECT 1 FROM pg_database WHERE datname = '{{ sonarqube_db_name }}'"
+  register: sonarqube_native_database_exists
+  changed_when: false
+  become_user: postgres
+
+- name: Refuse migration into an existing native SonarQube database
+  ansible.builtin.assert:
+    that:
+      - sonarqube_native_database_exists.stdout | trim == ""
+    fail_msg: >-
+      A native SonarQube database already exists without a completed migration
+      marker. Its data is preserved; review it manually before continuing.
+  when:
+    - sonarqube_legacy_postgres_exists
+    - not sonarqube_migration_complete
+
+- name: Create a fresh native database when no legacy container needs migration
+  community.postgresql.postgresql_db:
+    name: "{{ sonarqube_db_name }}"
+    owner: "{{ sonarqube_db_user }}"
+    encoding: UTF-8
+    state: present
+    login_user: postgres
+    login_unix_socket: "{{ sonarqube_postgresql_socket_directory }}"
+  become_user: postgres
+  when:
+    - not sonarqube_legacy_postgres_exists
+    - not sonarqube_migration_complete
+
+- name: Verify a previously migrated native database still exists
+  ansible.builtin.assert:
+    that:
+      - sonarqube_native_database_exists.stdout | trim == "1"
+    fail_msg: >-
+      The migration marker exists but the native SonarQube database is
+      missing. The old Docker database has been retained; investigate before
+      proceeding.
+  when: sonarqube_migration_complete
+
+- name: Migrate the Docker PostgreSQL database without deleting its container or volume
+  block:
+    - name: Ensure a protected directory exists for the logical database backup
+      ansible.builtin.file:
+        path: "{{ sonarqube_postgresql_backup_directory }}"
+        state: directory
+        owner: root
+        group: postgres
+        mode: "0750"
+
+    - name: Refuse to reuse a partial or stale migration dump
+      ansible.builtin.stat:
+        path: "{{ sonarqube_postgresql_backup_file }}"
+      register: sonarqube_existing_migration_dump
+
+    - name: Require a new backup path before starting migration
+      ansible.builtin.assert:
+        that:
+          - not sonarqube_existing_migration_dump.stat.exists
+        fail_msg: >-
+          A previous migration dump exists without a completion marker.
+          Preserve it and review the failed migration manually before retrying.
+
+    - name: Stop only the legacy SonarQube application container for a consistent dump
+      ansible.builtin.command:
+        argv:
+          - docker
+          - stop
+          - "{{ sonarqube_legacy_app_container }}"
+      register: sonarqube_legacy_app_stopped
+      changed_when: true
+      when: sonarqube_legacy_app_was_running
+
+    - name: Record the legacy SonarQube table count before dumping
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ sonarqube_legacy_postgres_container }}"
+          - psql
+          - -U
+          - "{{ sonarqube_db_user }}"
+          - -d
+          - "{{ sonarqube_db_name }}"
+          - -Atc
+          - "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"
+      register: sonarqube_legacy_table_count
+      changed_when: false
+
+    - name: Dump the legacy SonarQube database to a root-only backup
+      ansible.builtin.shell:
+        cmd: >-
+          umask 077 &&
+          docker exec {{ sonarqube_legacy_postgres_container | quote }}
+          pg_dump --username={{ sonarqube_db_user | quote }}
+          --format=custom {{ sonarqube_db_name | quote }}
+          > {{ sonarqube_postgresql_backup_file | quote }}
+      args:
+        executable: /bin/bash
+      no_log: true
+
+    - name: Verify the legacy database backup is non-empty
+      ansible.builtin.stat:
+        path: "{{ sonarqube_postgresql_backup_file }}"
+      register: sonarqube_postgresql_backup
+
+    - name: Require a complete logical database backup
+      ansible.builtin.assert:
+        that:
+          - sonarqube_postgresql_backup.stat.exists
+          - sonarqube_postgresql_backup.stat.size | int > 0
+        fail_msg: "The PostgreSQL dump is missing or empty; the legacy database remains intact."
+
+    - name: Permit only the PostgreSQL service account to read the protected backup
+      ansible.builtin.file:
+        path: "{{ sonarqube_postgresql_backup_file }}"
+        owner: root
+        group: postgres
+        mode: "0640"
+
+    - name: Verify the logical PostgreSQL archive can be listed before restore
+      ansible.builtin.command:
+        argv:
+          - pg_restore
+          - --list
+          - "{{ sonarqube_postgresql_backup_file }}"
+      register: sonarqube_postgresql_backup_contents
+      changed_when: false
+      become_user: postgres
+      no_log: true
+
+    - name: Create the native SonarQube database for restore
+      community.postgresql.postgresql_db:
+        name: "{{ sonarqube_db_name }}"
+        owner: "{{ sonarqube_db_user }}"
+        encoding: UTF-8
+        state: present
+        login_user: postgres
+        login_unix_socket: "{{ sonarqube_postgresql_socket_directory }}"
+      become_user: postgres
+
+    - name: Restore the logical dump into native PostgreSQL
+      ansible.builtin.command:
+        argv:
+          - pg_restore
+          - --no-owner
+          - "--role={{ sonarqube_db_user }}"
+          - "--dbname={{ sonarqube_db_name }}"
+          - "{{ sonarqube_postgresql_backup_file }}"
+      become_user: postgres
+      no_log: true
+
+    - name: Verify the restored SonarQube schema contains tables
+      ansible.builtin.command:
+        argv:
+          - psql
+          - "--dbname={{ sonarqube_db_name }}"
+          - --tuples-only
+          - --no-align
+          - --command
+          - "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"
+      register: sonarqube_restored_table_count
+      changed_when: false
+      become_user: postgres
+
+    - name: Require restored table count to match the legacy database
+      ansible.builtin.assert:
+        that:
+          - (sonarqube_restored_table_count.stdout | trim) == (sonarqube_legacy_table_count.stdout | trim)
+        fail_msg: >-
+          The restored database table count differs from the legacy database.
+          The backup and legacy Docker database are retained for manual recovery.
+
+    - name: Record successful PostgreSQL migration while retaining the legacy volume
+      ansible.builtin.copy:
+        dest: "{{ sonarqube_migration_marker }}"
+        content: |
+          source_container={{ sonarqube_legacy_postgres_container }}
+          backup_file={{ sonarqube_postgresql_backup_file }}
+          sonarqube_version={{ sonarqube_effective_version }}
+        owner: root
+        group: root
+        mode: "0600"
+  rescue:
+    - name: Restart the legacy SonarQube container if migration failed
+      ansible.builtin.command:
+        argv:
+          - docker
+          - start
+          - "{{ sonarqube_legacy_app_container }}"
+      when:
+        - sonarqube_legacy_app_was_running
+        - sonarqube_legacy_app_stopped is defined
+        - sonarqube_legacy_app_stopped is changed
+      changed_when: true
+
+    - name: Stop after reporting a failed safe migration
+      ansible.builtin.fail:
+        msg: >-
+          Docker-to-native PostgreSQL migration failed. The old PostgreSQL
+          container and volume were not deleted. Review the protected backup
+          and task output before retrying.
+  when:
+    - sonarqube_legacy_postgres_exists
+    - not sonarqube_migration_complete
+
+- name: Create the native SonarQube service group
+  ansible.builtin.group:
+    name: "{{ sonarqube_service_group }}"
+    system: true
+    state: present
+
+- name: Create the native SonarQube service account
+  ansible.builtin.user:
+    name: "{{ sonarqube_service_user }}"
+    group: "{{ sonarqube_service_group }}"
+    home: "{{ sonarqube_home }}"
+    create_home: false
+    shell: /sbin/nologin
+    system: true
+    state: present
+
+- name: Ensure SonarQube staging directory exists
+  ansible.builtin.file:
+    path: "{{ sonarqube_download_directory }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download the exact SonarQube Community Build distribution
+  ansible.builtin.get_url:
+    url: "{{ sonarqube_distribution_base_url }}/sonarqube-{{ sonarqube_effective_version }}.zip"
+    dest: "{{ sonarqube_download_directory }}/sonarqube-{{ sonarqube_effective_version }}.zip"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Extract the version-pinned SonarQube distribution
+  ansible.builtin.unarchive:
+    src: "{{ sonarqube_download_directory }}/sonarqube-{{ sonarqube_effective_version }}.zip"
+    dest: "{{ sonarqube_install_parent }}"
+    remote_src: true
+    creates: "{{ sonarqube_install_parent }}/sonarqube-{{ sonarqube_effective_version }}/lib/sonar-application-{{ sonarqube_effective_version }}.jar"
+
+- name: Point the stable SonarQube home path at the extracted version
+  ansible.builtin.file:
+    src: "{{ sonarqube_install_parent }}/sonarqube-{{ sonarqube_effective_version }}"
+    dest: "{{ sonarqube_home }}"
+    state: link
+    force: true
+
+- name: Create native SonarQube data, log, and temporary directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ sonarqube_service_user }}"
+    group: "{{ sonarqube_service_group }}"
+    mode: "0750"
+  loop:
+    - "{{ sonarqube_data_directory }}"
+    - "{{ sonarqube_logs_directory }}"
+    - "{{ sonarqube_extensions_directory }}"
+    - "{{ sonarqube_temp_directory }}"
+
+- name: Transfer ownership of preserved SonarQube host data to its service account
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ sonarqube_service_user }}"
+    group: "{{ sonarqube_service_group }}"
+    recurse: true
+  loop:
+    - "{{ sonarqube_data_directory }}"
+    - "{{ sonarqube_logs_directory }}"
+    - "{{ sonarqube_extensions_directory }}"
+
+- name: Set SonarQube installation ownership
+  ansible.builtin.file:
+    path: "{{ sonarqube_install_parent }}/sonarqube-{{ sonarqube_effective_version }}"
+    owner: "{{ sonarqube_service_user }}"
+    group: "{{ sonarqube_service_group }}"
+    recurse: true
+
+- name: Configure SonarQube JDBC and private web listener
+  ansible.builtin.template:
+    src: sonar.properties.j2
+    dest: "{{ sonarqube_home }}/conf/sonar.properties"
+    owner: "{{ sonarqube_service_user }}"
+    group: "{{ sonarqube_service_group }}"
+    mode: "0640"
+  no_log: true
+  notify: Restart SonarQube
+
+- name: Install the native SonarQube systemd unit
+  ansible.builtin.template:
+    src: sonarqube.service.j2
+    dest: /etc/systemd/system/sonarqube.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart SonarQube
+
+- name: Ensure PostgreSQL and SonarQube start and pass the health check
+  block:
+    - name: Stop the legacy SonarQube container before binding native port 9000
+      ansible.builtin.command:
+        argv:
+          - docker
+          - stop
+          - "{{ sonarqube_legacy_app_container }}"
+      register: sonarqube_cutover_stop
+      changed_when: true
+      when:
+        - sonarqube_legacy_app_exists | default(false)
+        - sonarqube_legacy_app_was_running | default(false)
+
+    - name: Reload systemd units
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start native SonarQube
+      ansible.builtin.systemd:
+        name: sonarqube
+        enabled: true
+        state: started
+
+    - name: Apply pending SonarQube configuration changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Wait for native SonarQube API to report UP
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ sonarqube_http_port }}/api/system/status"
+        method: GET
+        status_code: 200
+        return_content: true
+      register: sonarqube_health
+      until: sonarqube_health.json.status | default('') == 'UP'
+      retries: 60
+      delay: 10
+      changed_when: false
+
+  rescue:
+    - name: Stop the native SonarQube service after a failed cutover
+      ansible.builtin.systemd:
+        name: sonarqube
+        state: stopped
+      failed_when: false
+
+    - name: Restore the legacy SonarQube application container after a failed cutover
+      ansible.builtin.command:
+        argv:
+          - docker
+          - start
+          - "{{ sonarqube_legacy_app_container }}"
+      when:
+        - sonarqube_legacy_app_exists | default(false)
+        - sonarqube_legacy_app_was_running | default(false)
+      changed_when: true
+
+    - name: Require manual database reconciliation after restoring the old application
+      ansible.builtin.copy:
+        dest: "{{ sonarqube_rollback_required_marker }}"
+        content: "Native cutover failed; reconcile old and native databases before retrying.\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - sonarqube_legacy_app_exists | default(false)
+        - sonarqube_legacy_app_was_running | default(false)
+
+    - name: Report failed native SonarQube cutover
+      ansible.builtin.fail:
+        msg: >-
+          Native SonarQube did not pass its API or Trivy validation. The native
+          service was stopped; the legacy SonarQube and PostgreSQL containers
+          and PostgreSQL volume were retained for recovery.
+
+- name: Verify host Trivy can scan a remote test container image
+  ansible.builtin.command:
+    argv:
+      - trivy
+      - image
+      - --image-src
+      - remote
+      - --scanners
+      - vuln
+      - "{{ sonarqube_trivy_test_image }}"
+  register: sonarqube_trivy_scan
+  changed_when: false
+  failed_when: sonarqube_trivy_scan.rc != 0
+
+- name: Verify native PostgreSQL systemd service is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - "{{ sonarqube_postgresql_service }}"
+  changed_when: false
+  register: sonarqube_postgresql_systemd_status
+  failed_when: sonarqube_postgresql_systemd_status.rc != 0 or sonarqube_postgresql_systemd_status.stdout | trim != "active"
+
+- name: Verify native SonarQube systemd service is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - sonarqube
+  changed_when: false
+  register: sonarqube_systemd_status
+  failed_when: sonarqube_systemd_status.rc != 0 or sonarqube_systemd_status.stdout | trim != "active"
+
+- name: Verify Trivy is installed on the EC2 host
+  ansible.builtin.command: trivy --version
+  register: sonarqube_trivy_version
+  changed_when: false
+  failed_when: sonarqube_trivy_version.rc != 0

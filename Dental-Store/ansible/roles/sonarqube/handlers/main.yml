@@ -1,5 +1,13 @@
----
-- name: Restart Docker
+- name: Restart PostgreSQL
   ansible.builtin.systemd:
-    name: "{{ docker_service_name }}"
+    name: "{{ sonarqube_postgresql_service }}"
+    state: restarted
+
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Restart SonarQube
+  ansible.builtin.systemd:
+    name: sonarqube
     state: restarted

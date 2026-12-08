@@ -32,8 +32,11 @@ configurable inventory. It does not provision or modify AWS infrastructure.
 - `roles/jenkins_agent`: creates the `jenkins` OS user, adds it to Docker's
   group, installs Git, adds the controller-generated public key, and enables
   SSH.
-- `roles/sonarqube`: sets Elasticsearch host limits and deploys SonarQube with
-  PostgreSQL using persistent storage and the Docker Compose module.
+- `roles/sonarqube`: sets Elasticsearch host limits, installs SonarQube and
+  PostgreSQL natively, and manages both services with systemd. It preserves
+  the legacy SonarQube data directories and migrates a running PostgreSQL 16
+  container through a protected logical backup without deleting its container
+  or volume.
 - `playbooks/jenkins_master.yml`, `jenkins_agent.yml`, `sonarqube.yml`, and
   `verify_jenkins_agent.yml`: configure hosts independently, then verify the
   controller-to-agent SSH path after SonarQube configuration. They depend on
@@ -104,14 +107,74 @@ ansible-playbook playbooks/sonarqube.yml --syntax-check
 ansible-playbook playbooks/verify_jenkins_agent.yml --syntax-check
 ansible jenkins_master -b -m command -a 'systemctl is-active jenkins'
 ansible jenkins_agent -b --become-user jenkins -m command -a 'docker version'
-ansible sonarqube -b -m command -a 'docker compose -f /opt/dental-store-sonarqube/docker-compose.yml ps'
+ansible sonarqube -b -m command -a 'systemctl is-active postgresql'
+ansible sonarqube -b -m command -a 'systemctl is-active sonarqube'
 ```
 
 SonarQube binds its HTTP port to the configured private instance address; the
-Terraform security group still controls which private hosts can connect. Its
-PostgreSQL and SonarQube data survive container replacement. Choose and pin
-approved image patch versions before production rollout; the defaults are
-convenience tags, not an image approval policy.
+Terraform security group still controls which private hosts can connect. The
+native PostgreSQL service listens only on loopback. Existing Docker services
+and installations are not removed.
+
+### Native SonarQube deployment and database migration
+
+The SonarQube play now uses only `common`, `trivy`, and `sonarqube`; it does not
+install or configure Docker or Docker Compose. Java 21, native PostgreSQL 16,
+SonarQube, and Trivy are managed directly on the existing EC2 instance.
+PostgreSQL package names, service name, data/config paths, and the SonarQube
+version can be overridden in inventory or host variables for a different
+Amazon Linux 2023 image.
+
+Before the production run, confirm that the encrypted
+`group_vars/sonarqube/vault.yml` contains the same database password currently
+used by the legacy Compose deployment. Keep the instance's free disk space
+large enough for both the PostgreSQL dump and a second database copy. Run this
+in a maintenance window: the role stops the legacy SonarQube application
+container for a consistent dump, but does not stop or delete its PostgreSQL
+container or volume.
+
+For the automatic migration, the old PostgreSQL container must be running and
+must use the configured PostgreSQL major version (16 by default). The role
+stores a protected custom-format dump (readable only by root and PostgreSQL) at
+`/var/backups/dental-store-sonarqube/postgres-pre-native.dump`, verifies that
+the archive is readable, restores it into a new native database, verifies
+tables, and records completion. It retains the old Docker container, volume,
+and backup after success. SonarQube's old `data`, `logs`, and `extensions`
+host directories are reused. The old SonarQube server version is read from
+`/api/server/version` while it is available; if it is unavailable, set
+`sonarqube_version` to the exact version already in use before running.
+
+If a native PostgreSQL data directory already exists alongside the old
+container, the legacy container is unavailable, its major version differs, or
+a previous cutover was rolled back, automation stops without overwriting either
+database. Back up and reconcile those cases manually. Do not remove the legacy
+container, Compose file, or `postgres_data` Docker volume until native
+SonarQube has reported `UP`, its data has been checked, and an independent
+backup has been retained. Because PostgreSQL version or SonarQube database
+schema upgrades are not automatically reversed, do not point the old app at a
+native database that was altered after rollback.
+
+Run syntax validation and execute the deployment from `ansible/`:
+
+```bash
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook playbooks/sonarqube.yml --syntax-check
+ansible-playbook playbooks/sonarqube.yml --ask-become-pass --ask-vault-pass
+```
+
+Verify the services and API on the SonarQube EC2 instance:
+
+```bash
+systemctl status postgresql
+systemctl status sonarqube
+trivy --version
+trivy image --image-src remote --scanners vuln alpine:3.22
+curl http://localhost:9000/api/system/status
+```
+
+The SonarQube API response must contain `"status":"UP"`. The test image scan
+uses Trivy's remote registry source and does not require SonarQube to run in
+Docker.
 
 ## Bootstrap and execution
 
@@ -344,9 +407,11 @@ EFS preflight failures.
   `systemctl status jenkins` and `journalctl -u jenkins`; verify the JCasC
   plugin/configuration, controller key ownership, known-hosts entry, and
   controller-to-agent TCP/22 path.
-- **SonarQube is not healthy:** inspect
-  `docker compose -f /opt/dental-store-sonarqube/docker-compose.yml logs`,
-  check `vm.max_map_count`, and verify the Vault-provided database password.
+- **SonarQube is not healthy:** inspect `systemctl status sonarqube`,
+  `journalctl -u sonarqube`, and `journalctl -u postgresql`; check
+  `vm.max_map_count`, the PostgreSQL service/configuration, and the
+  Vault-provided database password. Preserve the migration dump and old
+  PostgreSQL volume for recovery.
 - **Helm workloads are not ready:** inspect
   `kubectl -n <namespace> get pods,events` and the affected pod logs. For
   Grafana, confirm the encrypted `group_vars/monitoring/vault.yml` exists and
