@@ -66,15 +66,13 @@ pipeline {
             }
         }
 
-        stage('3. Install Dependencies') {
+        stage('Install Dependencies') {
             steps {
-                dir('Dental-Store') {
-                    sh '''
-                        node --version
-                        npm --version
-                        npm ci
-                    '''
-                }
+                sh '''
+                    node --version
+                    npm --version
+                    npm install
+                '''
             }
         }
 
