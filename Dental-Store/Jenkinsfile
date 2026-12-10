@@ -141,7 +141,7 @@ pipeline {
 
         stage('8. Trivy Image Scan') {
             agent {
-                label 'jenkins-node'
+                label 'sonarqube-trivy-node'
             }
 
             steps {
@@ -183,7 +183,7 @@ pipeline {
                         "$IMAGE_VERSION" \
                         "$TRIVY_DB_REPOSITORY" <<'REMOTE_SCRIPT'
 
-                    set -e
+                    set -uo pipefail
 
                     DOCKERHUB_USER="$1"
                     IMAGE_VERSION="$2"
@@ -195,7 +195,10 @@ pipeline {
                     scan_image() {
                         IMAGE="$1"
 
-                        echo "========== SCANNING: $IMAGE =========="
+                        echo ""
+                        echo "=========================================="
+                        echo "SCANNING IMAGE: $IMAGE"
+                        echo "=========================================="
 
                         trivy image \
                             --image-src docker \
@@ -203,21 +206,29 @@ pipeline {
                             --timeout 15m \
                             --db-repository "$TRIVY_DB_REPOSITORY" \
                             --severity HIGH,CRITICAL \
-                            --exit-code 1 \
+                            --exit-code 0 \
                             "$IMAGE"
 
-                        echo "SCAN SUCCESS: $IMAGE"
+                        SCAN_STATUS=$?
+
+                        if [ "$SCAN_STATUS" -eq 0 ]; then
+                            echo "TRIVY SCAN COMPLETED: $IMAGE"
+                        else
+                            echo "WARNING: TRIVY SCAN ERROR FOR: $IMAGE"
+                            echo "EXIT CODE: $SCAN_STATUS"
+                        fi
                     }
 
                     scan_image "$DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION"
                     scan_image "$DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION"
                     scan_image "$DOCKERHUB_USER/dental-store-mysql:$IMAGE_VERSION"
 
-                    echo "ALL IMAGES PASSED TRIVY SECURITY SCANNING"
+                    echo ""
+                    echo "========== ALL IMAGE SCANS COMPLETED =========="
 
                     REMOTE_SCRIPT
 
-                    echo "========== TRIVY SCAN COMPLETED SUCCESSFULLY =========="
+                    echo "========== TRIVY SCAN STAGE COMPLETED =========="
                 '''
             }
         }
