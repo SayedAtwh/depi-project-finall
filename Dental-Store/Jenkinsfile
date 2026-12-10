@@ -138,40 +138,44 @@ pipeline {
                 }
             }
         }
-
         stage('8. Trivy Image Scan') {
+            agent {
+                label 'sonarqube-trivy-node'
+            }
             steps {
-                withCredentials([
-                    sshUserPrivateKey(
-                        credentialsId: 'trivy-ssh-key',
-                        keyFileVariable: 'TRIVY_SSH_KEY',
-                        usernameVariable: 'TRIVY_SSH_USER'
-                    )
-                ]) {
-                    sh '''
-                        SSH_OPTIONS="-i $TRIVY_SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=yes"
+                sh '''
+                    set -e
 
-                        scan_image() {
-                            IMAGE="$1"
-                            IMAGE_FILE="/tmp/$(echo "$IMAGE" | tr '/:' '__').tar"
+                    echo "========== TRIVY VERSION =========="
+                    trivy --version
 
-                            docker save "$IMAGE" | ssh $SSH_OPTIONS $TRIVY_SSH_USER@$TRIVY_HOST "cat > $IMAGE_FILE"
+                    scan_image() {
+                        IMAGE="$1"
 
-                            ssh $SSH_OPTIONS $TRIVY_SSH_USER@$TRIVY_HOST \
-                                "trivy image --input $IMAGE_FILE --no-progress --timeout 15m \
-                                --db-repository $TRIVY_DB_REPOSITORY \
-                                --severity HIGH,CRITICAL --exit-code 1; \
-                                RESULT=\\$?; rm -f $IMAGE_FILE; exit \\$RESULT"
-                        }
+                        echo "========== SCANNING: $IMAGE =========="
 
-                        scan_image $DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION
-                        scan_image $DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION
-                        scan_image $DOCKERHUB_USER/dental-store-mysql:$IMAGE_VERSION
-                    '''
-                }
+                        docker save "$IMAGE" -o /tmp/trivy-image.tar
+
+                        trivy image \
+                            --input /tmp/trivy-image.tar \
+                            --no-progress \
+                            --timeout 15m \
+                            --db-repository "$TRIVY_DB_REPOSITORY" \
+                            --severity HIGH,CRITICAL \
+                            --exit-code 1
+
+                        rm -f /tmp/trivy-image.tar
+                    }
+
+                    scan_image "$DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION"
+                    scan_image "$DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION"
+                    scan_image "$DOCKERHUB_USER/dental-store-mysql:$IMAGE_VERSION"
+
+                    echo "All Docker images passed Trivy security scanning."
+                '''
             }
         }
-
+        
         stage('9. Docker Login') {
             steps {
                 withCredentials([
