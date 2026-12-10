@@ -5,7 +5,7 @@ metadata:
   namespace: monitoring
   labels:
     app: kube-prometheus-stack
-    release: monitoring
+    release: kube-prometheus-stack
 spec:
   groups:
   - name: sayed-k8s-alerts
