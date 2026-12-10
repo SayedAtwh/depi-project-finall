@@ -1,7 +1,7 @@
 pipeline {
 
     agent {
-        label 'sonarqube-trivy-node'
+        label 'jenkins-node'
     }
 
     options {
