@@ -12,6 +12,9 @@ RUN npm run build
 # Stage 2: Nginx
 FROM nginx:alpine
 
+# Upgrade Alpine packages to patched versions
+RUN apk upgrade --no-cache
+
 RUN rm -rf /usr/share/nginx/html/*
 
 COPY --from=build /app/dist /usr/share/nginx/html
