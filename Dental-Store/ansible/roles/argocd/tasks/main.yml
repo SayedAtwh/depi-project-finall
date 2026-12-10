@@ -1,0 +1,55 @@
+---
+- name: Add Argo CD Helm repository
+  kubernetes.core.helm_repository:
+    name: "{{ argocd_helm_repository_name }}"
+    repo_url: "{{ argocd_helm_repository_url }}"
+    force_update: true
+
+- name: Install Argo CD with ClusterIP-only server access
+  kubernetes.core.helm:
+    name: argocd
+    chart_ref: "{{ argocd_helm_chart_name }}"
+    chart_version: "{{ argocd_helm_chart_version }}"
+    release_namespace: "{{ argocd_namespace }}"
+    create_namespace: true
+    update_repo_cache: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    values: "{{ lookup('template', playbook_dir ~ '/../kubernetes/argocd/values.yaml') | from_yaml }}"
+
+- name: Wait for Argo CD API server deployment
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    name: argocd-server
+    namespace: "{{ argocd_namespace }}"
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: argocd_server
+  until:
+    - >-
+      argocd_server.resources | length == 1 and
+      argocd_server.resources[0].status.availableReplicas | default(0) | int > 0
+  retries: 36
+  delay: 10
+
+- name: Wait for Argo CD Application custom resource definition
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: applications.argoproj.io
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: argocd_application_crd
+  until:
+    - argocd_application_crd.resources | length == 1
+    - >-
+      argocd_application_crd.resources[0].status.conditions
+      | selectattr('type', 'equalto', 'Established')
+      | selectattr('status', 'equalto', 'True')
+      | list | length > 0
+  retries: 30
+  delay: 10
+
+- name: Apply Dental Store GitOps bootstrap Application
+  kubernetes.core.k8s:
+    state: present
+    template: "{{ playbook_dir }}/../kubernetes/argocd/bootstrap-application.yaml.j2"
+    kubeconfig: "{{ kubeconfig_path }}"

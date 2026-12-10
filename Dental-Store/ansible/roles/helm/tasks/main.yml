@@ -1,0 +1,72 @@
+---
+- name: Detect current Helm version
+  ansible.builtin.command: helm version --short
+  register: helm_current
+  changed_when: false
+  failed_when: false
+
+- name: Determine whether Helm installation is required
+  ansible.builtin.set_fact:
+    helm_install_needed: "{{ helm_current.rc != 0 or not (helm_current.stdout is search(helm_version)) }}"
+
+- name: Select Helm architecture
+  ansible.builtin.set_fact:
+    helm_architecture: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_architecture, '') }}"
+
+- name: Validate Helm architecture
+  ansible.builtin.assert:
+    that:
+      - helm_architecture | length > 0
+    fail_msg: "Unsupported bastion architecture: {{ ansible_architecture }}"
+
+- name: Create Helm staging directory
+  ansible.builtin.file:
+    path: "{{ helm_download_dir }}"
+    state: directory
+    mode: "0755"
+  when: helm_install_needed
+
+- name: Read official Helm archive checksum
+  ansible.builtin.uri:
+    url: "https://get.helm.sh/helm-{{ helm_version }}-linux-{{ helm_architecture }}.tar.gz.sha256sum"
+    return_content: true
+    status_code: 200
+  register: helm_checksum_response
+  changed_when: false
+  when: helm_install_needed
+
+- name: Download Helm archive
+  ansible.builtin.get_url:
+    url: "https://get.helm.sh/helm-{{ helm_version }}-linux-{{ helm_architecture }}.tar.gz"
+    dest: "{{ helm_download_dir }}/helm.tar.gz"
+    checksum: "sha256:{{ helm_checksum_response.content.split()[0] }}"
+    mode: "0644"
+  when: helm_install_needed
+
+- name: Extract Helm archive
+  ansible.builtin.unarchive:
+    src: "{{ helm_download_dir }}/helm.tar.gz"
+    dest: "{{ helm_download_dir }}"
+    remote_src: true
+    creates: "{{ helm_download_dir }}/linux-{{ helm_architecture }}/helm"
+  when: helm_install_needed
+
+- name: Install Helm
+  ansible.builtin.copy:
+    src: "{{ helm_download_dir }}/linux-{{ helm_architecture }}/helm"
+    dest: /usr/local/bin/helm
+    remote_src: true
+    mode: "0755"
+  when: helm_install_needed
+
+- name: Verify Helm version
+  ansible.builtin.command: helm version --short
+  register: helm_version_result
+  changed_when: false
+  failed_when: helm_version_result.rc != 0 or not (helm_version_result.stdout is search(helm_version))
+
+- name: Remove Helm staging files
+  ansible.builtin.file:
+    path: "{{ helm_download_dir }}"
+    state: absent
+  when: helm_install_needed

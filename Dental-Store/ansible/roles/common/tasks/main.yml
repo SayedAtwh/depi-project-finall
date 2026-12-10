@@ -1,0 +1,9 @@
+---
+- name: Install packages required by the control-node tools
+  ansible.builtin.dnf:
+    name:
+      - ca-certificates
+      - gzip
+      - tar
+      - unzip
+    state: present

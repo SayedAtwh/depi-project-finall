@@ -1,0 +1,145 @@
+---
+- name: Add Jenkins LTS signing key
+  ansible.builtin.rpm_key:
+    key: "{{ jenkins_repository_key }}"
+    state: present
+
+- name: Configure Jenkins LTS repository
+  ansible.builtin.yum_repository:
+    name: jenkins
+    description: Jenkins LTS
+    baseurl: "{{ jenkins_repository_url }}"
+    enabled: true
+    gpgcheck: true
+    gpgkey: "{{ jenkins_repository_key }}"
+
+- name: Install Jenkins LTS
+  ansible.builtin.dnf:
+    name:
+      - jenkins
+      - openssh-clients
+    state: present
+    update_cache: true
+  notify: Restart Jenkins
+
+- name: Ensure Jenkins Configuration as Code directory exists
+  ansible.builtin.file:
+    path: /etc/jenkins
+    state: directory
+    owner: jenkins
+    group: jenkins
+    mode: "0750"
+
+- name: Ensure Jenkins SSH configuration directory exists
+  ansible.builtin.file:
+    path: /var/lib/jenkins/.ssh
+    state: directory
+    owner: jenkins
+    group: jenkins
+    mode: "0700"
+
+- name: Copy host keys authenticated through Systems Manager to Jenkins
+  ansible.builtin.copy:
+    src: "{{ managed_ssh_known_hosts_file }}"
+    dest: /var/lib/jenkins/.ssh/known_hosts
+    owner: jenkins
+    group: jenkins
+    mode: "0600"
+
+- name: Configure Jenkins HTTP listen address
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/jenkins
+    regexp: '^JENKINS_LISTEN_ADDRESS='
+    line: "JENKINS_LISTEN_ADDRESS={{ jenkins_listen_address }}"
+    create: true
+    mode: "0644"
+  notify: Restart Jenkins
+
+- name: Configure Jenkins HTTP port
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/jenkins
+    regexp: '^JENKINS_PORT='
+    line: "JENKINS_PORT={{ jenkins_http_port }}"
+    create: true
+    mode: "0644"
+  notify: Restart Jenkins
+
+- name: Create Jenkins controller SSH key for its build agent
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ""
+      - -C
+      - dental-store-jenkins-agent
+      - -f
+      - /var/lib/jenkins/.ssh/id_ed25519
+  args:
+    creates: /var/lib/jenkins/.ssh/id_ed25519
+  become_user: jenkins
+  register: jenkins_agent_keypair
+  changed_when: jenkins_agent_keypair.rc == 0
+
+- name: Ensure Jenkins controller private key permissions
+  ansible.builtin.file:
+    path: /var/lib/jenkins/.ssh/id_ed25519
+    owner: jenkins
+    group: jenkins
+    mode: "0600"
+
+- name: Check whether Jenkins SSH Build Agents plugin is installed
+  ansible.builtin.stat:
+    path: /var/lib/jenkins/plugins/ssh-slaves.jpi
+  register: jenkins_ssh_agents_plugin
+
+- name: Check whether Jenkins Configuration as Code plugin is installed
+  ansible.builtin.stat:
+    path: /var/lib/jenkins/plugins/configuration-as-code.jpi
+  register: jenkins_casc_plugin
+
+- name: Install Jenkins SSH agent and Configuration as Code plugins
+  ansible.builtin.command:
+    argv:
+      - jenkins-plugin-cli
+      - --plugins
+      - configuration-as-code
+      - ssh-slaves
+  become_user: jenkins
+  when: not jenkins_ssh_agents_plugin.stat.exists or not jenkins_casc_plugin.stat.exists
+  notify: Restart Jenkins
+
+- name: Configure Jenkins SSH agent node declaratively
+  ansible.builtin.template:
+    src: jenkins-casc.yaml.j2
+    dest: /etc/jenkins/dental-store-casc.yaml
+    owner: jenkins
+    group: jenkins
+    mode: "0600"
+  notify: Restart Jenkins
+
+- name: Point Jenkins Configuration as Code at the managed configuration
+  ansible.builtin.lineinfile:
+    path: /etc/sysconfig/jenkins
+    regexp: '^CASC_JENKINS_CONFIG='
+    line: CASC_JENKINS_CONFIG=/etc/jenkins/dental-store-casc.yaml
+    create: true
+    mode: "0644"
+  notify: Restart Jenkins
+
+- name: Ensure Jenkins is enabled and running
+  ansible.builtin.systemd:
+    name: jenkins
+    enabled: true
+    state: started
+
+- name: Apply Jenkins configuration changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Verify Jenkins service is active
+  ansible.builtin.command: systemctl is-active jenkins
+  register: jenkins_service_status
+  changed_when: false
+  failed_when: jenkins_service_status.rc != 0 or jenkins_service_status.stdout != "active"

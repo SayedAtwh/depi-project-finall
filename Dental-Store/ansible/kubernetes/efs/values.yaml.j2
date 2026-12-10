@@ -1,0 +1,9 @@
+controller:
+  replicaCount: 2
+  serviceAccount:
+    create: true
+    name: {{ efs_csi_controller_service_account }}
+    annotations:
+      eks.amazonaws.com/role-arn: {{ efs_csi_role_arn }}
+
+storageClasses: []

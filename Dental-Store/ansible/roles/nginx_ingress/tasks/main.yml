@@ -1,0 +1,48 @@
+---
+- name: Add maintained F5 NGINX Ingress Controller Helm repository
+  kubernetes.core.helm_repository:
+    name: "{{ ingress_helm_repository_name }}"
+    repo_url: "{{ ingress_helm_repository_url }}"
+    force_update: true
+
+- name: Install NGINX Ingress Controller without an AWS load balancer
+  kubernetes.core.helm:
+    name: nginx-ingress
+    chart_ref: "{{ ingress_helm_chart_name }}"
+    chart_version: "{{ ingress_helm_chart_version }}"
+    release_namespace: "{{ ingress_namespace }}"
+    create_namespace: true
+    update_repo_cache: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    values: "{{ lookup('template', playbook_dir ~ '/../kubernetes/ingress/values.yaml.j2') | from_yaml }}"
+
+- name: Wait for NGINX Ingress Controller deployment
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: "{{ ingress_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance=nginx-ingress
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: nginx_ingress_deployments
+  until:
+    - >-
+      nginx_ingress_deployments.resources | length > 0 and
+      nginx_ingress_deployments.resources
+      | selectattr('status.availableReplicas', 'defined')
+      | selectattr('status.availableReplicas', 'gt', 0)
+      | list | length > 0
+  retries: 30
+  delay: 10
+
+- name: Ensure Dental Store namespace exists for the Ingress resource
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ playbook_dir }}/../../K8S/ns-dental-store.yml"
+    kubeconfig: "{{ kubeconfig_path }}"
+
+- name: Apply Dental Store Ingress example
+  kubernetes.core.k8s:
+    state: present
+    template: "{{ playbook_dir }}/../kubernetes/ingress/dental-store-ingress.yaml.j2"
+    kubeconfig: "{{ kubeconfig_path }}"

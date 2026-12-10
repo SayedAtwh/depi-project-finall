@@ -1,0 +1,72 @@
+---
+- name: Add AWS EFS CSI Driver Helm repository
+  kubernetes.core.helm_repository:
+    name: "{{ efs_helm_repository_name }}"
+    repo_url: "{{ efs_helm_repository_url }}"
+    force_update: true
+
+- name: Install AWS EFS CSI Driver with the Terraform-managed IRSA role
+  kubernetes.core.helm:
+    name: aws-efs-csi-driver
+    chart_ref: "{{ efs_helm_chart_name }}"
+    chart_version: "{{ efs_helm_chart_version }}"
+    release_namespace: kube-system
+    create_namespace: false
+    update_repo_cache: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    values: "{{ lookup('template', playbook_dir ~ '/../kubernetes/efs/values.yaml.j2') | from_yaml }}"
+  register: efs_csi_helm
+
+- name: Wait for EFS CSI controller deployment
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    name: efs-csi-controller
+    namespace: kube-system
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: efs_csi_controller
+  until:
+    - >-
+      efs_csi_controller.resources | length == 1 and
+      efs_csi_controller.resources[0].status.availableReplicas | default(0) | int > 0
+  retries: 30
+  delay: 10
+
+- name: Read existing Dental Store EFS StorageClass
+  kubernetes.core.k8s_info:
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ efs_storage_class_name }}"
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: existing_efs_storage_class
+
+- name: Refuse unsafe in-place changes to an existing StorageClass
+  ansible.builtin.assert:
+    that:
+      - existing_efs_storage_class.resources[0].provisioner == "efs.csi.aws.com"
+      - existing_efs_storage_class.resources[0].parameters.fileSystemId == efs_file_system_id
+      - existing_efs_storage_class.resources[0].parameters.provisioningMode == "efs-ap"
+    fail_msg: >-
+      StorageClass {{ efs_storage_class_name }} already exists with different
+      immutable EFS parameters. Ansible will not delete or replace it; review
+      existing PVCs and perform a safe StorageClass migration manually.
+  when: existing_efs_storage_class.resources | length > 0
+
+- name: Create EFS dynamic StorageClass for Dental Store
+  kubernetes.core.k8s:
+    state: present
+    template: "{{ playbook_dir }}/../kubernetes/efs/storageclass.yaml.j2"
+    kubeconfig: "{{ kubeconfig_path }}"
+  when: existing_efs_storage_class.resources | length == 0
+
+- name: Verify EFS CSI controller service account uses the Terraform role
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: ServiceAccount
+    name: "{{ efs_csi_controller_service_account }}"
+    namespace: kube-system
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: efs_controller_service_account
+  failed_when: >-
+    efs_controller_service_account.resources | length != 1 or
+    efs_controller_service_account.resources[0].metadata.annotations['eks.amazonaws.com/role-arn'] | default('') != efs_csi_role_arn

@@ -1,0 +1,17 @@
+---
+- name: Install Docker Engine from Amazon Linux 2023 repositories
+  ansible.builtin.dnf:
+    name: "{{ docker_packages }}"
+    state: present
+
+- name: Enable and start Docker
+  ansible.builtin.systemd:
+    name: "{{ docker_service_name }}"
+    enabled: true
+    state: started
+
+- name: Verify Docker Engine is available
+  ansible.builtin.command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
+  register: docker_server_version
+  changed_when: false
+  failed_when: docker_server_version.rc != 0

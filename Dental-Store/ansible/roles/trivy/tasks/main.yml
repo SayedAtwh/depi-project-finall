@@ -1,0 +1,26 @@
+---
+- name: Add Trivy repository signing key
+  ansible.builtin.rpm_key:
+    key: "{{ trivy_repository_key }}"
+    state: present
+
+- name: Configure Trivy RPM repository
+  ansible.builtin.yum_repository:
+    name: trivy
+    description: Aqua Security Trivy
+    baseurl: "{{ trivy_repository_url }}"
+    enabled: true
+    gpgcheck: true
+    gpgkey: "{{ trivy_repository_key }}"
+
+- name: Install Trivy
+  ansible.builtin.dnf:
+    name: trivy
+    state: present
+    update_cache: true
+
+- name: Verify Trivy installation
+  ansible.builtin.command: trivy --version
+  register: trivy_version_result
+  changed_when: false
+  failed_when: trivy_version_result.rc != 0

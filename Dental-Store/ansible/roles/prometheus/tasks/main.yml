@@ -1,0 +1,82 @@
+---
+- name: Require Grafana administrator password from Ansible Vault
+  ansible.builtin.assert:
+    that:
+      - grafana_admin_password is defined
+      - grafana_admin_password | length >= 20
+    fail_msg: "Define vault_grafana_admin_password in encrypted group_vars/monitoring/vault.yml."
+  no_log: true
+
+- name: Add Prometheus Community Helm repository
+  kubernetes.core.helm_repository:
+    name: "{{ prometheus_helm_repository_name }}"
+    repo_url: "{{ prometheus_helm_repository_url }}"
+    force_update: true
+
+- name: Install kube-prometheus-stack with private endpoints and EFS persistence
+  kubernetes.core.helm:
+    name: kube-prometheus-stack
+    chart_ref: "{{ prometheus_helm_chart_name }}"
+    chart_version: "{{ prometheus_helm_chart_version }}"
+    release_namespace: "{{ monitoring_namespace }}"
+    create_namespace: true
+    update_repo_cache: true
+    kubeconfig: "{{ kubeconfig_path }}"
+    values: >-
+      {{ (lookup('template', playbook_dir ~ '/../kubernetes/prometheus/values.yaml.j2') | from_yaml)
+         | combine({'grafana': {'adminPassword': grafana_admin_password}}, recursive=True) }}
+  no_log: true
+
+- name: Wait for Prometheus operator, Grafana, and Kube State Metrics deployments
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: Deployment
+    namespace: "{{ monitoring_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance=kube-prometheus-stack
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: monitoring_deployments
+  until:
+    - >-
+      monitoring_deployments.resources
+      | selectattr('status.availableReplicas', 'defined')
+      | selectattr('status.availableReplicas', 'gt', 0)
+      | list | length >= 3
+  retries: 36
+  delay: 10
+
+- name: Wait for Prometheus and Alertmanager stateful sets
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: StatefulSet
+    namespace: "{{ monitoring_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance=kube-prometheus-stack
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: prometheus_statefulsets
+  until:
+    - >-
+      prometheus_statefulsets.resources
+      | selectattr('status.readyReplicas', 'defined')
+      | selectattr('status.readyReplicas', 'gt', 0)
+      | list | length >= 2
+  retries: 36
+  delay: 10
+
+- name: Wait for Node Exporter DaemonSet on every scheduled worker
+  kubernetes.core.k8s_info:
+    api_version: apps/v1
+    kind: DaemonSet
+    namespace: "{{ monitoring_namespace }}"
+    label_selectors:
+      - app.kubernetes.io/instance=kube-prometheus-stack
+    kubeconfig: "{{ kubeconfig_path }}"
+  register: node_exporter_daemonsets
+  until:
+    - node_exporter_daemonsets.resources | length == 1
+    - node_exporter_daemonsets.resources[0].status.desiredNumberScheduled | default(0) | int > 0
+    - >-
+      node_exporter_daemonsets.resources[0].status.numberReady | default(0) | int
+      >= node_exporter_daemonsets.resources[0].status.desiredNumberScheduled | int
+  retries: 36
+  delay: 10

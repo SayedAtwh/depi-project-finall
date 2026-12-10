@@ -1,0 +1,26 @@
+---
+- name: Verify Jenkins controller-to-agent SSH connectivity
+  hosts: jenkins_master
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Verify controller key authenticates to the private Jenkins agent
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - IdentitiesOnly=yes
+          - -i
+          - /var/lib/jenkins/.ssh/id_ed25519
+          - -p
+          - "{{ jenkins_agent_ssh_port | string }}"
+          - "{{ jenkins_agent_user }}@{{ hostvars['jenkins-agent'].ansible_host }}"
+          - true
+      become_user: jenkins
+      register: jenkins_agent_ssh_check
+      changed_when: false
+      failed_when: jenkins_agent_ssh_check.rc != 0

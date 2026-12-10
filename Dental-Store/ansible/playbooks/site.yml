@@ -1,0 +1,9 @@
+---
+- import_playbook: bastion.yml
+- import_playbook: ssm_ssh_bootstrap.yml
+- import_playbook: verify_ssh.yml
+- import_playbook: jenkins_master.yml
+- import_playbook: jenkins_agent.yml
+- import_playbook: sonarqube.yml
+- import_playbook: verify_jenkins_agent.yml
+- import_playbook: kubernetes_addons.yml

@@ -1,0 +1,9 @@
+---
+- name: Configure Jenkins controller
+  hosts: jenkins_master
+  become: true
+  gather_facts: true
+  roles:
+    - common
+    - java
+    - jenkins

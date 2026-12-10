@@ -1,0 +1,7 @@
+---
+- name: Verify SSH connectivity to private EC2 hosts
+  hosts: managed_hosts
+  gather_facts: false
+  tasks:
+    - name: Verify Ansible can authenticate and run Python on each host
+      ansible.builtin.ping:

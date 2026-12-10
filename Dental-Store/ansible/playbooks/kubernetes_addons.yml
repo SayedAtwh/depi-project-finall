@@ -1,0 +1,23 @@
+---
+- name: Install add-ons in the existing private EKS cluster from the bastion
+  hosts: bastion
+  connection: local
+  gather_facts: true
+  roles:
+    - kubernetes_preflight
+    - efs_csi
+    - nginx_ingress
+    - prometheus
+    - argocd
+  post_tasks:
+    - name: Verify Kubernetes nodes are available
+      ansible.builtin.command: kubectl --kubeconfig "{{ kubeconfig_path }}" get nodes
+      register: final_nodes
+      changed_when: false
+      failed_when: final_nodes.rc != 0
+
+    - name: Verify all namespaces have a pod listing
+      ansible.builtin.command: kubectl --kubeconfig "{{ kubeconfig_path }}" get pods --all-namespaces
+      register: final_pods
+      changed_when: false
+      failed_when: final_pods.rc != 0

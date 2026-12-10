@@ -1,0 +1,5 @@
+---
+- name: Install OpenJDK 21 compatible with Amazon Linux 2023
+  ansible.builtin.dnf:
+    name: "{{ java_package }}"
+    state: present
