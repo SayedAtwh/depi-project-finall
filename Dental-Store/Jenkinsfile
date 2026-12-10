@@ -138,13 +138,56 @@ pipeline {
                 }
             }
         }
+
         stage('8. Trivy Image Scan') {
             agent {
-                label 'sonarqube-trivy-node'
+                label 'jenkins-node'
             }
+
             steps {
                 sh '''
+                    #!/bin/bash
+                    set -euo pipefail
+
+                    echo "========== TRIVY AUTOMATIC IMAGE TRANSFER =========="
+
+                    TRIVY_HOST="10.20.11.183"
+                    TRIVY_USER="trivy-scanner"
+
+                    FRONTEND="$DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION"
+                    BACKEND="$DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION"
+                    DATABASE="$DOCKERHUB_USER/dental-store-mysql:$IMAGE_VERSION"
+
+                    echo "========== SOURCE IMAGES =========="
+
+                    docker images | grep dental-store
+
+                    echo "========== TRANSFERRING IMAGES TO TRIVY NODE =========="
+
+                    docker save "$FRONTEND" "$BACKEND" "$DATABASE" \
+                        | gzip -1 \
+                        | ssh -o BatchMode=yes \
+                            "$TRIVY_USER@$TRIVY_HOST" \
+                            'gzip -dc | docker load'
+
+                    echo "========== VERIFYING REMOTE IMAGES =========="
+
+                    ssh -o BatchMode=yes "$TRIVY_USER@$TRIVY_HOST" \
+                        'docker images | grep dental-store'
+
+                    echo "========== RUNNING TRIVY SECURITY SCAN =========="
+
+                    ssh -o BatchMode=yes "$TRIVY_USER@$TRIVY_HOST" \
+                        bash -s -- \
+                        "$DOCKERHUB_USER" \
+                        "$IMAGE_VERSION" \
+                        "$TRIVY_DB_REPOSITORY" <<'REMOTE_SCRIPT'
+
                     set -e
+
+                    DOCKERHUB_USER="$1"
+                    IMAGE_VERSION="$2"
+                    TRIVY_DB_REPOSITORY="$3"
 
                     echo "========== TRIVY VERSION =========="
                     trivy --version
@@ -154,24 +197,27 @@ pipeline {
 
                         echo "========== SCANNING: $IMAGE =========="
 
-                        docker save "$IMAGE" -o /tmp/trivy-image.tar
-
                         trivy image \
-                            --input /tmp/trivy-image.tar \
+                            --image-src docker \
                             --no-progress \
                             --timeout 15m \
                             --db-repository "$TRIVY_DB_REPOSITORY" \
                             --severity HIGH,CRITICAL \
-                            --exit-code 1
+                            --exit-code 1 \
+                            "$IMAGE"
 
-                        rm -f /tmp/trivy-image.tar
+                        echo "SCAN SUCCESS: $IMAGE"
                     }
 
                     scan_image "$DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION"
                     scan_image "$DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION"
                     scan_image "$DOCKERHUB_USER/dental-store-mysql:$IMAGE_VERSION"
 
-                    echo "All Docker images passed Trivy security scanning."
+                    echo "ALL IMAGES PASSED TRIVY SECURITY SCANNING"
+
+                    REMOTE_SCRIPT
+
+                    echo "========== TRIVY SCAN COMPLETED SUCCESSFULLY =========="
                 '''
             }
         }
