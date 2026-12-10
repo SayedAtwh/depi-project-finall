@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
         - name: mysql
-          image: sayedatwhdevops/dental-store-mysql:v1
+          image: 771962256401.dkr.ecr.eu-west-1.amazonaws.com/dental-store-db:v22
           ports:
             - containerPort: 3306
               name: mysql
