@@ -389,16 +389,17 @@ pipeline {
                     sh '''
                         for APP in $ARGOCD_APP_DATABASE $ARGOCD_APP_BACKEND $ARGOCD_APP_FRONTEND; do
                             echo "Syncing $APP"
-                            curl --fail --silent --show-error -X POST \\
+
+                            curl -k --fail --silent --show-error -X POST \\
                                 -H "Authorization: Bearer $ARGOCD_AUTH_TOKEN" \\
-                                $ARGOCD_SERVER/api/v1/applications/$APP/sync
+                                "$ARGOCD_SERVER/api/v1/applications/$APP/sync"
                         done
                     '''
                 }
             }
         }
-    }
 
+    }
     post {
         success {
             echo "Dental Store Pipeline completed successfully: $IMAGE_VERSION"
