@@ -46,3 +46,21 @@ npm run dev
 ```bash
 npm run build
 ```
+
+## Jenkins pipeline
+
+The repository-root `Jenkinsfile` runs frontend lint/build, scans dependencies
+and the frontend/backend container images with Trivy, and pushes the images to
+the existing ECR repositories on the `main` branch. Image tags include the
+Jenkins build number and source commit.
+
+Configure Jenkins as a Multibranch Pipeline so branch builds and pull requests
+can run validation without publishing images. The `dental-store-agent` node
+must have the `linux` and `docker` labels, Docker access, AWS CLI v2, and Trivy.
+The Ansible `jenkins_agent.yml` playbook installs those tools; the agent's EC2
+instance role supplies ECR permissions, so no AWS access keys or Jenkins
+credentials are needed for publishing.
+
+The pipeline intentionally does not deploy to EKS. The Jenkins agent is not
+currently granted Kubernetes API authorization; use the configured Argo CD
+GitOps flow for deployment rather than adding cluster credentials to Jenkins.

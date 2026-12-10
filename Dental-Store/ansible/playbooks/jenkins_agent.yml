@@ -8,4 +8,6 @@
     - java
     - docker
     - docker_compose
+    - aws_cli
+    - trivy
     - jenkins_agent

@@ -13,5 +13,5 @@ allowVolumeExpansion: true
 volumeBindingMode: WaitForFirstConsumer
 parameters:
   provisioningMode: efs-ap
-  fileSystemId: fs-0743c14ad76b3e1d8
+  fileSystemId: fs-0d13e74f4b74c44fb
   directoryPerms: "700"
