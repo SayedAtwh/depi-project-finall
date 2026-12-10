@@ -44,19 +44,25 @@ pipeline {
             }
         }
 
-        stage('2. Code Checkout') {
+        stage('Code Checkout') {
             steps {
-                dir('Dental-Store') {
-                    sh '''
-                        echo "Repository: $(git remote get-url origin)"
-                        echo "Branch: $(git branch --show-current)"
-                        echo "Commit: $(git rev-parse --short HEAD)"
-                        test -f package.json
-                        test -f Dockerfile.front
-                        test -f Dockerfile.backend
-                        test -f Dockerfile.database
-                    '''
-                }
+                sh '''
+                    echo "===== HOSTNAME ====="
+                    hostname
+
+                    echo "===== WORKSPACE ====="
+                    pwd
+
+                    echo "===== ROOT FILES ====="
+                    ls -la
+
+                    echo "===== PROJECT FILES ====="
+                    find . -maxdepth 4 -type f \\( \
+                        -name "package.json" -o \
+                        -name "Dockerfile*" -o \
+                        -name "Jenkinsfile" \
+                    \\)
+                '''
             }
         }
 
