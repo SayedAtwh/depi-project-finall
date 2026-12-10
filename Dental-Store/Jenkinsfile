@@ -28,7 +28,7 @@ pipeline {
         TRIVY_HOST = '10.20.11.183'
         TRIVY_DB_REPOSITORY = 'ghcr.io/aquasecurity/trivy-db:2'
 
-        ARGOCD_SERVER = 'https://CHANGE-ME-ARGOCD-SERVER'
+        ARGOCD_SERVER = 'https://10.20.10.110:31959'
         ARGOCD_APP_FRONTEND = 'myapp-argocd-frontend-app-dental-store'
         ARGOCD_APP_BACKEND = 'myapp-argocd-backend-app-dental-store'
         ARGOCD_APP_DATABASE = 'myapp-argocd-database-app-dental-store'
