@@ -46,54 +46,56 @@ pipeline {
 
         stage('Code Checkout') {
             steps {
-                sh '''
-                    echo "===== HOSTNAME ====="
-                    hostname
+                dir('Dental-Store/Dental-Store') {
+                    sh '''
+                        echo "========== REPOSITORY INFO =========="
 
-                    echo "===== WORKSPACE ====="
-                    pwd
+                        echo "Repository: $(git remote get-url origin)"
+                        echo "Branch: $(git branch --show-current)"
+                        echo "Commit: $(git rev-parse --short HEAD)"
 
-                    echo "===== ROOT FILES ====="
-                    ls -la
+                        echo "========== PROJECT FILES =========="
 
-                    echo "===== PROJECT FILES ====="
-                    find . -maxdepth 4 -type f \\( \
-                        -name "package.json" -o \
-                        -name "Dockerfile*" -o \
-                        -name "Jenkinsfile" \
-                    \\)
-                '''
+                        ls -la
+
+                        echo "========== VALIDATING FILES =========="
+
+                        test -f package.json
+                        test -f Dockerfile.front
+                        test -f Dockerfile.backend
+                        test -f Dockerfile.database
+                        test -f Jenkinsfile
+
+                        echo "All required files exist successfully!"
+                    '''
+                }
             }
         }
 
         stage('Install Dependencies') {
             steps {
-                sh '''
-                    node --version
-                    npm --version
-                    npm install
-                '''
+                dir('Dental-Store/Dental-Store') {
+                    sh '''
+                        echo "Installing Dependencies..."
+                        node --version
+                        npm --version
+                        npm install
+                    '''
+                }
             }
         }
 
-        stage('4. Unit Tests') {
+        stage('Unit Tests') {
             steps {
-                dir('Dental-Store') {
-                    sh '''
-                        if npm run | grep -qE '^[[:space:]]+test([[:space:]]|$)'; then
-                            npm test -- --run
-                        else
-                            echo "No test script found. Running ESLint instead."
-                            npm run lint
-                        fi
-                    '''
+                dir('Dental-Store/Dental-Store') {
+                    sh 'npm test'
                 }
             }
         }
 
         stage('5. SonarQube Analysis') {
             steps {
-                dir('Dental-Store') {
+                dir('Dental-Store/Dental-Store') {
                     script {
                         def scannerHome = tool "${SONAR_SCANNER_TOOL}"
                         withSonarQubeEnv("${SONARQUBE_SERVER}") {
