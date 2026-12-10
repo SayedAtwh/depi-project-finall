@@ -129,7 +129,7 @@ pipeline {
 
         stage('7. Build Docker Images') {
             steps {
-                dir('Dental-Store') {
+                dir('Dental-Store/Dental-Store') {
                     sh '''
                         docker build -f Dockerfile.front -t $DOCKERHUB_USER/dental-store-frontend:$IMAGE_VERSION .
                         docker build -f Dockerfile.backend -t $DOCKERHUB_USER/dental-store-backend:$IMAGE_VERSION .
@@ -175,7 +175,7 @@ pipeline {
                 '''
             }
         }
-        
+
         stage('9. Docker Login') {
             steps {
                 withCredentials([
