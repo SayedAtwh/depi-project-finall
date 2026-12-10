@@ -344,13 +344,11 @@ pipeline {
                             ECR_REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_DEFAULT_REGION.amazonaws.com"
 
                             echo "========== UPDATING KUBERNETES IMAGES =========="
-
                             sed -i "s|image: .*dental-store-frontend:.*|image: $ECR_REGISTRY/$ECR_FRONTEND_REPO:$IMAGE_VERSION|" K8S/k8s-frontend/deployment.yaml
 
                             sed -i "s|image: .*dental-store-backend:.*|image: $ECR_REGISTRY/$ECR_BACKEND_REPO:$IMAGE_VERSION|" K8S/k8s-backend/deployment.yaml
 
-                            sed -i "s|image: .*dental-store-mysql:.*|image: $ECR_REGISTRY/$ECR_DATABASE_REPO:$IMAGE_VERSION|" K8S/k8s-database/statefulset.yaml
-
+                            sed -i "s|image: .*dental-store-db:.*|image: $ECR_REGISTRY/$ECR_DATABASE_REPO:$IMAGE_VERSION|" K8S/k8s-database/statefulset.yaml
                             echo "========== UPDATED IMAGE REFERENCES =========="
 
                             grep -n 'image:' K8S/k8s-frontend/deployment.yaml
