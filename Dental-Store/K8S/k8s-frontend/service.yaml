@@ -9,7 +9,7 @@ metadata:
     app: dental-store
     tier: frontend
 spec:
-  type: ClusterIP
+  type: LoadBalancer
 
   selector:
     app: dental-store
