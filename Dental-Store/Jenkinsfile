@@ -236,15 +236,26 @@ pipeline {
         stage('9. Docker Login') {
             steps {
                 withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DOCKER_USERNAME',
-                        passwordVariable: 'DOCKER_PASSWORD'
+                    string(
+                        credentialsId: 'DOCKER_USERNAME',
+                        variable: 'DOCKER_USERNAME'
+                    ),
+                    string(
+                        credentialsId: 'DOCKER_PASSWORD',
+                        variable: 'DOCKER_PASSWORD'
                     )
                 ]) {
                     sh '''
-                        echo "$DOCKER_PASSWORD" | docker login \\
-                            -u "$DOCKER_USERNAME" --password-stdin
+                        #!/bin/bash
+                        set -e
+
+                        echo "========== DOCKER HUB LOGIN =========="
+
+                        echo "$DOCKER_PASSWORD" | docker login \
+                            --username "$DOCKER_USERNAME" \
+                            --password-stdin
+
+                        echo "========== DOCKER LOGIN SUCCESSFUL =========="
                     '''
                 }
             }
