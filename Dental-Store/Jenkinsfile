@@ -141,7 +141,7 @@ pipeline {
 
         stage('8. Trivy Image Scan') {
             agent {
-                label 'sonarqube-trivy-node'
+                label 'jenkins-node'
             }
 
             steps {
